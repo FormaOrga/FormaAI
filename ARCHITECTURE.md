@@ -1,0 +1,81 @@
+# Forma AI service — architecture
+
+How this service is built, and the parts that your future self (or an AI
+coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
+
+## Request lifecycle (spec §12)
+
+```
+Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
+   │
+   ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
+   │                      backend issues (shared secret/issuer/audience);
+   │                      identity = `sub` claim. 401 on bad/missing.
+   ├─ 2. CONTEXT         app/context — scoped retrieval from FormaBackend:
+   │                      catalog (live GET /api/exercises when it ships,
+   │                      else offline mirror), workouts, profile.
+   │                      Missing endpoints → `limitations` notes, never a
+   │                      500. The user's JWT is forwarded so ownership
+   │                      checks stay server-side in the .NET API.
+   ├─ 3. PRE-CALC        app/deterministic — all math in code: muscle
+   │                      splits (primary/secondary by ≥40% share, with
+   │                      display-name merging), weighted muscle volume,
+   │                      session totals. The model never does arithmetic.
+   ├─ 4. MODEL           app/providers — vendor-agnostic adapter.
+   │                      Provider+model is pure configuration
+   │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
+   │                      mock (offline) · gemini (native REST, free tier,
+   │                      vision for Phase 3) · openai-compatible
+   │                      (groq/cerebras/openrouter/openai).
+   ├─ 5. VALIDATE        structured-JSON schema on provider output;
+   │                      tolerant parser (safe_json_parse) + re-grounding
+   │                      of model claims against catalogue facts.
+   ├─ 6. SAFETY          app/safety — pre-scan (symptom/risk language →
+   │                      `requires_professional_help`), post-scan
+   │                      (overreaching-claim downgrades), token budget.
+   └─ 7. RESPONSE        typed pydantic models; every answer carries
+                          `limitations`/`sources` so the client can show
+                          "what this was based on".
+```
+
+## Key invariants (do not break)
+
+1. **The model never computes.** Volumes, averages, muscle splits live in
+   `app/deterministic.py` and are tested.
+2. **No invented data.** If a fact is not in scoped context, the answer
+   says so — enforced by prompt *and* by the limitations plumbing.
+3. **Catalog fallback is a feature, not a bug.** `app/data/
+   catalogue_seed.json` mirrors `FormaBackend` `DataSeeder.cs`; when the
+   backend's `GET /api/exercises` (KI-04) lands, live data wins
+   automatically and the mirror stops being used.
+4. **Auth matches the backend byte-for-byte.** Claims, algorithm (HS256),
+   issuer/audience — if `JwtTokenGenerator.cs` changes, `app/auth`
+   changes with it.
+5. **Provider = config.** Any new vendor goes in `app/providers/` as a
+   `BaseProvider` subclass + one entry in `factory.py`, nothing else.
+6. **Safety runs always**, even in mock mode.
+
+## Contract points with FormaBackend (needs from the .NET side)
+
+| Endpoint (desired)      | Status | Used by            |
+| ----------------------- | ------ | ------------------ |
+| `GET /api/exercises`    | missing (KI-04) → offline mirror | comparison, chat(exercises) |
+| `GET /api/workouts`     | missing (KI-06) → only `GET /workouts/{id}` exists | chat(workouts), Phase 2 |
+| `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
+| `JwtSettings`           | present — same secret/issuer/audience must be shared via env | auth |
+
+## Cost & observability
+
+- Per-request token budget: `SAFETY_MAX_TOKENS_PER_REQUEST`
+- Every model call logs `provider / model / latency_ms / in / out`
+  (metadata only — never user content, per spec §15).
+- `Diagnostics` (in `app/schemas`) is the shape for future persisted
+  traces of every generated insight (spec §14 envelope).
+
+## Dev environment notes
+
+- Python 3.11, deps in `pyproject.toml` (FastAPI, pydantic v2, httpx,
+  PyJWT). No LLM SDK is pinned — providers are thin REST clients.
+- `AUTH_ENFORCE_JWT=false` + `FORMA_DEV_USER_ID` for local-only work.
+- The service never writes; it is stateless (conversation memory is a
+  Phase-2 item behind `conversation_id`).

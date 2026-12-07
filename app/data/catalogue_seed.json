@@ -1,0 +1,141 @@
+[
+  {
+    "id": "seed-barbell-bench-press",
+    "name": "Barbell Bench Press",
+    "equipment": "Barbell",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 60 },
+      { "muscle": 0, "percentage_contribution": 15 },
+      { "muscle": 2, "percentage_contribution": 15 },
+      { "muscle": 10, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-dumbbell-bench-press",
+    "name": "Dumbbell Bench Press",
+    "equipment": "Dumbbell",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 55 },
+      { "muscle": 0, "percentage_contribution": 20 },
+      { "muscle": 2, "percentage_contribution": 15 },
+      { "muscle": 10, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-barbell-incline-bench-press",
+    "name": "Barbell Incline Bench Press",
+    "equipment": "Barbell",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 0, "percentage_contribution": 50 },
+      { "muscle": 1, "percentage_contribution": 25 },
+      { "muscle": 2, "percentage_contribution": 15 },
+      { "muscle": 10, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-incline-dumbbell-press",
+    "name": "Incline Dumbbell Press",
+    "equipment": "Dumbbell",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 0, "percentage_contribution": 45 },
+      { "muscle": 1, "percentage_contribution": 30 },
+      { "muscle": 2, "percentage_contribution": 15 },
+      { "muscle": 10, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-decline-barbell-bench-press",
+    "name": "Decline Barbell Bench Press",
+    "equipment": "Barbell",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 70 },
+      { "muscle": 0, "percentage_contribution": 5 },
+      { "muscle": 2, "percentage_contribution": 10 },
+      { "muscle": 10, "percentage_contribution": 15 }
+    ]
+  },
+  {
+    "id": "seed-cable-chest-fly",
+    "name": "Cable Chest Fly",
+    "equipment": "Cable",
+    "difficulty": "Beginner",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 55 },
+      { "muscle": 0, "percentage_contribution": 35 },
+      { "muscle": 2, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-machine-chest-fly",
+    "name": "Machine Chest Fly",
+    "equipment": "Machine",
+    "difficulty": "Beginner",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 60 },
+      { "muscle": 0, "percentage_contribution": 30 },
+      { "muscle": 2, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-dumbbell-chest-fly",
+    "name": "Dumbbell Chest Fly",
+    "equipment": "Dumbbell",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 55 },
+      { "muscle": 0, "percentage_contribution": 35 },
+      { "muscle": 2, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-low-to-high-cable-fly",
+    "name": "Low To High Cable Fly",
+    "equipment": "Cable",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 0, "percentage_contribution": 65 },
+      { "muscle": 1, "percentage_contribution": 25 },
+      { "muscle": 2, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-high-to-low-cable-fly",
+    "name": "High To Low Cable Fly",
+    "equipment": "Cable",
+    "difficulty": "Intermediate",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 70 },
+      { "muscle": 0, "percentage_contribution": 20 },
+      { "muscle": 2, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-chest-dips",
+    "name": "Chest Dips",
+    "equipment": "Bodyweight",
+    "difficulty": "Advanced",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 55 },
+      { "muscle": 10, "percentage_contribution": 20 },
+      { "muscle": 2, "percentage_contribution": 15 },
+      { "muscle": 0, "percentage_contribution": 10 }
+    ]
+  },
+  {
+    "id": "seed-assisted-chest-dips",
+    "name": "Assisted Chest Dips",
+    "equipment": "Machine",
+    "difficulty": "Beginner",
+    "muscle_involvements": [
+      { "muscle": 1, "percentage_contribution": 55 },
+      { "muscle": 10, "percentage_contribution": 20 },
+      { "muscle": 2, "percentage_contribution": 15 },
+      { "muscle": 0, "percentage_contribution": 10 }
+    ]
+  }
+]

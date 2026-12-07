@@ -1,0 +1,41 @@
+"""Schema exports."""
+
+from app.schemas.models import (  # noqa: F401
+    AIMessage,
+    AIApiError,
+    ChatRequest,
+    ChatResponse,
+    Context,
+    ContextScope,
+    Diagnostics,
+    Exercise,
+    ExerciseColumn,
+    ExerciseComparisonRequest,
+    ExerciseComparisonResponse,
+    Feature,
+    InsightEnvelope,
+    MuscleInvolvement,
+    UserContext,
+    WorkoutExSummary,
+    WorkoutSummary,
+)
+
+__all__ = [
+    "AIMessage",
+    "AIApiError",
+    "ChatRequest",
+    "ChatResponse",
+    "Context",
+    "ContextScope",
+    "Diagnostics",
+    "Exercise",
+    "ExerciseColumn",
+    "ExerciseComparisonRequest",
+    "ExerciseComparisonResponse",
+    "Feature",
+    "InsightEnvelope",
+    "MuscleInvolvement",
+    "UserContext",
+    "WorkoutExSummary",
+    "WorkoutSummary",
+]
