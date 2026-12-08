@@ -1,81 +1,17 @@
-# Forma AI service — architecture
+# FormaAI Architecture
 
-How this service is built, and the parts that your future self (or an AI
-coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
+## Overview
+FormaAI is a Python FastAPI service supporting **Forma** alongside the Flutter mobile client and the ASP.NET Core `FormaBackend` service. It provides grounded fitness assistance, exercise comparison, and a modular agentic skill foundation designed to grow step by step with your team.
 
-## Request lifecycle (spec §12)
+## Core Principles
+1. **Backend as source of truth:** `FormaBackend` owns core domain records (users, profiles, workouts, exercises, sets, meals, food items, hydration) and authentication. `FormaAI` reads context (using local seed/mock data when live backend endpoints are pending) and **proposes** guidance or suggestions rather than silently mutating core user data.
+2. **Deterministic logic + LLM synthesis:** Repeatable comparisons, filtering, and math stay in deterministic Python code (`app/deterministic.py`), while LLM providers (`app/providers/`) handle natural-language explanation and synthesis.
+3. **Placeholder skills first (`app/skills/__init__.py`):** Domain capabilities (`exercise_comparison`, `training_plan_suggestion`, `nutrition_guidance`) start as explicit `status="placeholder"` stubs (`wired: False`) until backend data and domain training/nutrition rules are wired incrementally.
+4. **Safety and honest boundaries (`app/safety.py`):** Guardrails and safe fallbacks prevent ungrounded claims or out-of-scope medical/injury directives.
 
-```
-Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
-   │
-   ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
-   │                      backend issues (shared secret/issuer/audience);
-   │                      identity = `sub` claim. 401 on bad/missing.
-   ├─ 2. CONTEXT         app/context — scoped retrieval from FormaBackend:
-   │                      catalog (live GET /api/exercises when it ships,
-   │                      else offline mirror), workouts, profile.
-   │                      Missing endpoints → `limitations` notes, never a
-   │                      500. The user's JWT is forwarded so ownership
-   │                      checks stay server-side in the .NET API.
-   ├─ 3. PRE-CALC        app/deterministic — all math in code: muscle
-   │                      splits (primary/secondary by ≥40% share, with
-   │                      display-name merging), weighted muscle volume,
-   │                      session totals. The model never does arithmetic.
-   ├─ 4. MODEL           app/providers — vendor-agnostic adapter.
-   │                      Provider+model is pure configuration
-   │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
-   │                      mock (offline) · gemini (native REST, free tier,
-   │                      vision for Phase 3) · openai-compatible
-   │                      (groq/cerebras/openrouter/openai).
-   ├─ 5. VALIDATE        structured-JSON schema on provider output;
-   │                      tolerant parser (safe_json_parse) + re-grounding
-   │                      of model claims against catalogue facts.
-   ├─ 6. SAFETY          app/safety — pre-scan (symptom/risk language →
-   │                      `requires_professional_help`), post-scan
-   │                      (overreaching-claim downgrades), token budget.
-   └─ 7. RESPONSE        typed pydantic models; every answer carries
-                          `limitations`/`sources` so the client can show
-                          "what this was based on".
-```
-
-## Key invariants (do not break)
-
-1. **The model never computes.** Volumes, averages, muscle splits live in
-   `app/deterministic.py` and are tested.
-2. **No invented data.** If a fact is not in scoped context, the answer
-   says so — enforced by prompt *and* by the limitations plumbing.
-3. **Catalog fallback is a feature, not a bug.** `app/data/
-   catalogue_seed.json` mirrors `FormaBackend` `DataSeeder.cs`; when the
-   backend's `GET /api/exercises` (KI-04) lands, live data wins
-   automatically and the mirror stops being used.
-4. **Auth matches the backend byte-for-byte.** Claims, algorithm (HS256),
-   issuer/audience — if `JwtTokenGenerator.cs` changes, `app/auth`
-   changes with it.
-5. **Provider = config.** Any new vendor goes in `app/providers/` as a
-   `BaseProvider` subclass + one entry in `factory.py`, nothing else.
-6. **Safety runs always**, even in mock mode.
-
-## Contract points with FormaBackend (needs from the .NET side)
-
-| Endpoint (desired)      | Status | Used by            |
-| ----------------------- | ------ | ------------------ |
-| `GET /api/exercises`    | missing (KI-04) → offline mirror | comparison, chat(exercises) |
-| `GET /api/workouts`     | missing (KI-06) → only `GET /workouts/{id}` exists | chat(workouts), Phase 2 |
-| `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
-| `JwtSettings`           | present — same secret/issuer/audience must be shared via env | auth |
-
-## Cost & observability
-
-- Per-request token budget: `SAFETY_MAX_TOKENS_PER_REQUEST`
-- Every model call logs `provider / model / latency_ms / in / out`
-  (metadata only — never user content, per spec §15).
-- `Diagnostics` (in `app/schemas`) is the shape for future persisted
-  traces of every generated insight (spec §14 envelope).
-
-## Dev environment notes
-
-- Python 3.11, deps in `pyproject.toml` (FastAPI, pydantic v2, httpx,
-  PyJWT). No LLM SDK is pinned — providers are thin REST clients.
-- `AUTH_ENFORCE_JWT=false` + `FORMA_DEV_USER_ID` for local-only work.
-- The service never writes; it is stateless (conversation memory is a
-  Phase-2 item behind `conversation_id`).
+## Request Flow
+1. **API & Schemas (`app/main.py`, `app/api/__init__.py`, `app/schemas/models.py`):** Validates incoming requests and serializes structured responses.
+2. **Auth (`app/auth/__init__.py`):** Verifies caller credentials/tokens before running protected handlers.
+3. **Context (`app/context/__init__.py`, `app/data/catalogue_seed.json`):** Assembles relevant context with safe fallbacks when upstream data is unavailable.
+4. **Orchestration, Skills & Providers (`app/orchestrator/__init__.py`, `app/skills/__init__.py`, `app/deterministic.py`, `app/providers/`):** Routes requests through deterministic rules, placeholder/active skills, and configured model providers (`mock`, `gemini`, `openai_compatible`).
+5. **Safety (`app/safety.py`):** Applies pre/post guardrails and fallback handling before returning the response.
