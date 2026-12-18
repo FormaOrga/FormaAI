@@ -22,6 +22,11 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   targets, patterns and equipment are computed **deterministically** from
   the exercise catalogue (never left to the model to guess); the LLM only
   adds qualitative interpretation.
+- `POST /api/ai/skills/run` — agentic skill registry (`app/skills`).
+  `exercise_comparison` is wired to the same deterministic math;
+  `training_plan_suggestion` and `nutrition_guidance` are explicit
+  `status="placeholder"` stubs that report the data they are waiting on
+  (`wired: false`), so nothing pretends to work before it does.
 
 Both endpoints run on the **mock provider** with zero API keys, so the
 service is fully testable offline.
@@ -71,6 +76,7 @@ app/
   orchestrator/   feature pipeline: prompt build → model → validate → safety
   providers/      provider adapters (gemini / openai-compatible / mock)
   schemas/        request/response contracts + backend payload models
+  skills/         agentic skill registry (wired + explicit placeholder skills)
   deterministic.py  all math done in code (volumes, muscle splits, goals)
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite

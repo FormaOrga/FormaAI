@@ -4,6 +4,7 @@ Endpoints (Phase 1):
   GET  /health                    liveness + provider status
   POST /api/ai/chat               grounded assistant answer
   POST /api/ai/exercise-compare   structured exercise comparison
+  POST /api/ai/skills/run         invoke a registered agentic skill by name
 
 Auth: every ``/api/ai/*`` route requires a valid Forma-issued JWT unless
 ``AUTH_ENFORCE_JWT=false`` (local development). The token is validated
@@ -25,8 +26,11 @@ from app.schemas import (
     ChatResponse,
     ExerciseComparisonRequest,
     ExerciseComparisonResponse,
+    SkillInvocationRequest,
+    SkillInvocationResponse,
     UserContext,
 )
+from app.skills import SkillRequest, execute_skill
 
 router = APIRouter()
 
@@ -90,3 +94,29 @@ async def exercise_compare(
         return await orchestrator.compare(ctx, note=body.note)
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/api/ai/skills/run", response_model=SkillInvocationResponse)
+async def run_skill(
+    body: SkillInvocationRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> SkillInvocationResponse:
+    """Invoke a registered agentic skill by name.
+
+    Skills compute in code (or report ``status="placeholder"`` with what
+    they still need). No model is called here; qualitative explanation is
+    layered on by the dedicated endpoints in the orchestrator.
+    """
+    result = execute_skill(
+        SkillRequest(
+            skill_name=body.skill_name,
+            context=body.context,
+            payload=body.payload,
+        )
+    )
+    return SkillInvocationResponse(
+        skill_name=result.skill_name,
+        status=result.status,
+        summary=result.summary,
+        data=result.data,
+    )

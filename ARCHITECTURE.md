@@ -55,6 +55,25 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    `BaseProvider` subclass + one entry in `factory.py`, nothing else.
 6. **Safety runs always**, even in mock mode.
 
+## Agentic skills layer (`app/skills`)
+
+Domain capabilities are registered as named **skills** behind
+`POST /api/ai/skills/run` (and `orchestrator.run_skill_flow`), so new
+agentic behaviour is added without a new HTTP endpoint per capability:
+
+- **Wired skills** compute from structured payload in code. Today
+  `exercise_comparison` is wired to the same `primary_secondary` math as
+  the comparison endpoint; the LLM only adds qualitative notes in the
+  orchestrator, never the numbers.
+- **Placeholder skills** (`training_plan_suggestion`, `nutrition_guidance`)
+  return `status="placeholder"` + `wired: False` and list in `data.needs`
+  what they are waiting on (backend read endpoints, progression/nutrition
+  heuristics). They never fabricate an output to look finished.
+
+The skills layer never persists anything. It is the seam where proposed
+actions become typed results, still under the propose → user approves →
+backend executes rule above.
+
 ## Contract points with FormaBackend (needs from the .NET side)
 
 | Endpoint (desired)      | Status | Used by            |

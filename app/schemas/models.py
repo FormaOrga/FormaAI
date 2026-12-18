@@ -198,5 +198,23 @@ class AIApiError(BaseModel):
     message: str
 
 
+class SkillInvocationRequest(BaseModel):
+    """Generic entry point for the agentic skill registry."""
+
+    skill_name: str = Field(..., min_length=1)
+    context: dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SkillInvocationResponse(BaseModel):
+    skill_name: str
+    status: str = Field(
+        ...,
+        description="ok | placeholder | invalid_request | unknown_skill",
+    )
+    summary: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
 # Union alias kept for future generic endpoints.
 Context = Union[UserContext, WorkoutSummary]

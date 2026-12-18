@@ -33,6 +33,7 @@ from app.schemas import (
     Diagnostics,
     UserContext,
 )
+from app.skills import SkillRequest, SkillResult, execute_skill
 from app.utils import safe_json_parse
 from app.utils.logging import get_logger
 
@@ -357,3 +358,21 @@ class Orchestrator:
                 else None
             ),
         )
+
+
+def run_skill_flow(
+    skill_name: str,
+    context: dict | None = None,
+    payload: dict | None = None,
+) -> SkillResult:
+    """Programmatic entry point to the agentic skill registry (no model).
+
+    Mirrors ``POST /api/ai/skills/run`` for callers inside the service.
+    """
+    return execute_skill(
+        SkillRequest(
+            skill_name=skill_name,
+            context=context or {},
+            payload=payload or {},
+        )
+    )
