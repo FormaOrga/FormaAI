@@ -13,6 +13,7 @@ The request lifecycle (spec §12):
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -240,7 +241,7 @@ class Orchestrator:
             messages=[
                 {
                     "role": "user",
-                    "content": self._build_compare_prompt(ctx, known, note, columns),
+                    "content": self._build_compare_prompt(ctx, known, note, columns, schema),
                 }
             ],
             response_schema=schema,
@@ -272,6 +273,7 @@ class Orchestrator:
         known: list[Exercise],
         note: str | None,
         columns: list[ExerciseColumn],
+        schema: dict,
     ) -> str:
         parts = [f"CONTEXT:\n{_format_context(ctx)}", ""]
         parts.append("Computed per-exercise facts (authoritative):")
@@ -295,6 +297,8 @@ class Orchestrator:
             "and a short recommendation note that depends on the user's "
             "goal and limits — framed as general guidance."
         )
+        parts.append("\nRespond with a single JSON object matching:")
+        parts.append(json.dumps(schema))
         return "\n".join(parts)
 
     # ------------------------------------------------------------------

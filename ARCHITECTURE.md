@@ -64,6 +64,17 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
 | `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
 | `JwtSettings`           | present — same secret/issuer/audience must be shared via env | auth |
 
+## Future direction: agentic actions (not built)
+
+The platform is agentic in the sense that the AI *proposes structured
+actions* — plan adjustments, profile updates, nutrition targets — shaped
+as typed JSON with a `rationale` and `grounded_on` provenance per field.
+The **user approves** in the app; the **backend executes the write** and
+owns the business rules/ownership checks. The AI service never persists
+user data. When a new action type is needed, add a response schema here
+and a corresponding ingest endpoint on the backend — the contract is the
+seam to negotiate.
+
 ## Cost & observability
 
 - Per-request token budget: `SAFETY_MAX_TOKENS_PER_REQUEST`

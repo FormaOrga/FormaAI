@@ -51,7 +51,12 @@ class OpenAICompatibleProvider(BaseProvider):
             "temperature": temperature,
         }
         if req.response_schema is not None:
-            payload["response_format"] = {"type": "json_schema", "json_schema": req.response_schema}
+            # `json_object` is the portable structured-output mode (Groq,
+            # OpenRouter, OpenAI, most vLLM deployments); the stricter
+            # `json_schema` variant is rejected by several vendors.
+            # The schema itself lives in the prompt (already enforced text),
+            # and app.orchestrator post-parses with a tolerant parser.
+            payload["response_format"] = {"type": "json_object"}
 
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -68,7 +73,13 @@ class OpenAICompatibleProvider(BaseProvider):
                         )
                         await asyncio.sleep(1.5 * (attempt + 1))
                         continue
-                    resp.raise_for_status()
+                    if resp.status_code >= 400:
+                        # Surface the provider's error body; bare
+                        # raise_for_status logs no clue about *why*.
+                        detail = resp.text[:300]
+                        raise ProviderError(
+                            f"provider returned {resp.status_code}: {detail}"
+                        )
                     data = resp.json()
                     choice = data["choices"][0]["message"]["content"]
                     usage = data.get("usage") or {}
