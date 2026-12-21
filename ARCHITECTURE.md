@@ -9,6 +9,7 @@ coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
 Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/insights/nutrition | /api/ai/insights/hydration
                        | /api/ai/insights/workouts | /api/ai/insights/progress
+                       | /api/ai/supplements/info
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
    │                      backend issues (shared secret/issuer/audience);
@@ -92,6 +93,12 @@ agentic behaviour is added without a new HTTP endpoint per capability:
 The skills layer never persists anything. It is the seam where proposed
 actions become typed results, still under the propose → user approves →
 backend executes rule above.
+
+Supplement information (`POST /api/ai/supplements/info`, spec §9) is an
+education-only path with no user records: names are user-stated labels,
+the prompt forbids doses/schedules/stacking/personal medical advice and
+every response carries the educational-only disclaimer. Its structured
+fields also go through the deterministic safety post-processor.
 
 ## Contract points with FormaBackend (needs from the .NET side)
 

@@ -45,6 +45,13 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   entries, or — with `FORMA_DEV_SAMPLE_PROGRESS=true` (dev/demo only) —
   clearly-flagged preview measurements until a backend `GET /api/progress`
   exists.
+- `POST /api/ai/supplements/info` — general, evidence-aware supplement
+  information (spec §9) for user-stated names and an optional question:
+  no doses, schedules, stacking advice, diagnosis, or personal medical
+  recommendations (the prompt forbids them and every response carries an
+  explicit educational-only disclaimer plus clinician/pharmacist referral
+  for interactions, conditions, pregnancy, and medications). Nothing is
+  stored; there is no backend supplement entity yet.
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.

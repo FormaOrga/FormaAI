@@ -8,6 +8,7 @@ Endpoints:
   POST /api/ai/insights/hydration deterministic water summary + interpretation
   POST /api/ai/insights/workouts  deterministic workout review + interpretation
   POST /api/ai/insights/progress  deterministic measurement trends + interpretation
+  POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   POST /api/ai/skills/run         invoke a registered agentic skill by name
 
@@ -44,6 +45,8 @@ from app.schemas import (
     ProgressInsightResponse,
     SkillInvocationRequest,
     SkillInvocationResponse,
+    SupplementInfoRequest,
+    SupplementInfoResponse,
     WaterEntry,
     UserContext,
     WorkoutInsightRequest,
@@ -281,6 +284,25 @@ async def progress_insight(
         used_preview=used_preview and bool(entries),
         context_limitations=ctx.limitations,
     )
+
+
+@router.post("/api/ai/supplements/info", response_model=SupplementInfoResponse)
+async def supplement_info(
+    body: SupplementInfoRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> SupplementInfoResponse:
+    """General, evidence-aware supplement information (spec §9).
+
+    Names are user-stated labels only; there is no backend supplement
+    entity, no personal medical advice, no dosing, and no persistence.
+    """
+    try:
+        return await orchestrator.supplement_info(
+            body.supplements, question=body.question
+        )
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/api/ai/feedback", response_model=FeedbackResponse)

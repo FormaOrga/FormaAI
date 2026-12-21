@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
 # Backend-facing models accept the ASP.NET Core camelCase payload
@@ -98,6 +98,7 @@ class Feature(str, Enum):
     NUTRITION_INSIGHTS = "nutrition_insights"  # Phase 1 (deterministic + interpretation)
     HYDRATION_INSIGHTS = "hydration_insights"  # Phase 1 (deterministic + interpretation)
     PROGRESS_INSIGHTS = "progress_insights"  # Phase 2 slice (deterministic + interpretation)
+    SUPPLEMENT_INFORMATION = "supplement_information"  # spec §9 (general info only)
 
 
 class ContextScope(BaseModel):
@@ -342,6 +343,38 @@ class ProgressInsightRequest(BaseModel):
 class ProgressInsightResponse(InsightEnvelope):
     feature: Literal["progress_insights"]
     facts: dict[str, Any] = Field(default_factory=dict)
+
+
+_SupplementName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+
+
+class SupplementInfoRequest(BaseModel):
+    """General, evidence-aware supplement information (spec §9).
+
+    ``supplements`` are user-stated names/products only — no dosing data is
+    requested, stored, or recommended. At least one name or a question is
+    required; there is no backend supplement entity yet.
+    """
+
+    supplements: list[_SupplementName] = Field(
+        default_factory=list,
+        max_length=10,
+        description="User-stated supplement/product names",
+    )
+    question: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def _require_topic(self) -> "SupplementInfoRequest":
+        if not self.supplements and not (self.question and self.question.strip()):
+            raise ValueError("Provide at least one supplement name or a question.")
+        return self
+
+
+class SupplementInfoResponse(InsightEnvelope):
+    feature: Literal["supplement_information"]
+    supplements: list[str] = Field(default_factory=list)
 
 
 class FeedbackRequest(BaseModel):
