@@ -85,6 +85,7 @@ async def chat(
         exercises=body.scope.exercises,
         meals=body.scope.nutrition,
         hydration=body.scope.hydration,
+        progress=body.scope.progress,
         user_profile=body.scope.user_profile,
     )
     if identity is None:
@@ -98,6 +99,7 @@ async def chat(
             ctx,
             grounded_only=body.grounded_only,
             user_context=body.context,
+            history=body.history,
         )
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

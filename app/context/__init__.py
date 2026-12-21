@@ -63,6 +63,7 @@ class RetrievedContext:
     workouts: list[WorkoutSummary] = field(default_factory=list)
     meals: list[MealEntry] = field(default_factory=list)
     hydration: list[WaterEntry] = field(default_factory=list)
+    progress: list[ProgressEntry] = field(default_factory=list)
     # Human-readable notes for missing/incomplete data, fed to the model
     # and surfaced to the user.
     limitations: list[str] = field(default_factory=list)
@@ -77,6 +78,9 @@ class RetrievedContext:
     # (no backend endpoint yet) rather than the user's logged records.
     nutrition_is_preview: bool = False
     hydration_is_preview: bool = False
+    # True when measurements came from the dev-only synthetic progress
+    # sample (FORMA_DEV_SAMPLE_PROGRESS=true).
+    progress_is_preview: bool = False
     # The exercise ids the caller asked about (for features like compare).
     requested_ids: list[str] = field(default_factory=list)
 
@@ -123,6 +127,7 @@ class FormaClient:
         exercise_ids: list[str] | None = None,
         meals: bool = False,
         hydration: bool = False,
+        progress: bool = False,
         user_profile: bool = True,
     ) -> RetrievedContext:
         ctx = RetrievedContext()
@@ -225,6 +230,34 @@ class FormaClient:
                         "Hydration data comes from PREVIEW sample data, not "
                         "the user's real logs; the backend has no hydration "
                         "endpoint yet."
+                    )
+
+            # 3b. Body measurements (no progress endpoint/entity yet).
+            # Opt-in via scope.progress; dev-only synthetic sample gated
+            # by FORMA_DEV_SAMPLE_PROGRESS, always flagged PREVIEW.
+            if progress:
+                raw_p = (
+                    await self._get(client, "/api/progress", token)
+                    if token
+                    else None
+                )
+                parsed_p = _parse_progress(raw_p)
+                if parsed_p:
+                    ctx.progress = parsed_p
+                elif get_forma_settings().dev_sample_progress:
+                    from app.progress import sample_progress
+
+                    ctx.progress = sample_progress()
+                    ctx.progress_is_preview = True
+                    ctx.limitations.append(
+                        "Progress data comes from PREVIEW sample "
+                        "measurements, not the user's real records; the "
+                        "backend has no progress endpoint yet."
+                    )
+                else:
+                    ctx.limitations.append(
+                        "Progress measurements are not available from the "
+                        "backend yet; no measurement facts are included."
                     )
 
             # 4. User context: no GET /users/me endpoint exists today, so

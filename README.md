@@ -49,10 +49,15 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
 
-Chat's `scope` flags select data minimization (spec §3): `recent_workouts`
-and `exercises` load that data into context; `nutrition`/`hydration` add
-code-computed meal/water summaries (preview-labelled until the backend
-endpoints ship), and `user_profile: false` skips the profile lookup.
+Chat's `scope` flags select data minimization (spec §3): `recent_workouts`,
+`exercises`, `nutrition`, `hydration` and `progress` load only that data
+into context; `nutrition`/`hydration` add code-computed meal/water
+summaries and `progress` adds code-computed measurement trends (all
+preview-labelled until the backend endpoints ship), and
+`user_profile: false` skips the profile lookup. Chat also accepts
+optional client-supplied `history` (up to 20 user/assistant turns,
+oldest first) that is forwarded for that call only — the service stores
+no conversation; client-sent `system` turns are ignored.
 `POST /api/ai/insights/workouts` also accepts `workout_id` for a
 single-session review.
 - `POST /api/ai/skills/run` — agentic skill registry (`app/skills`).

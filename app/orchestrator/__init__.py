@@ -34,6 +34,7 @@ from app.progress import progress_facts
 from app.safety import SafetyCheck, ensure_token_budget, postprocess, scan_user_message
 from app.workouts import workout_review_facts
 from app.schemas import (
+    AIMessage,
     ChatResponse,
     HydrationInsightResponse,
     Exercise,
@@ -148,6 +149,28 @@ def _format_context(ctx: RetrievedContext) -> str:
                 "Water intake, last 7 days (computed in code; authoritative): "
                 f"{hf['total_ml']} ml over {hf['entry_count']} log(s)."
             )
+    if ctx.progress:
+        pf = progress_facts(ctx.progress)
+        if pf["metrics"]:
+            lines.append(
+                "Body measurements (computed in code; authoritative; "
+                "metrics are optional and never a measure of personal worth):"
+            )
+            for name, m in sorted(pf["metrics"].items()):
+                bits = [
+                    f"{m['readings']} reading(s) from {m['first_date']} to "
+                    f"{m['latest_date']}",
+                    f"first {m['first_value']} -> latest {m['latest_value']}",
+                    f"change {m['change']}",
+                ]
+                if m["change_pct"] is not None:
+                    bits.append(f"({m['change_pct']}%)")
+                if m["trend_per_week"] is not None:
+                    bits.append(f"trend {m['trend_per_week']}/week")
+                if m["recent_change_7d"] is not None:
+                    bits.append(f"last-7d change {m['recent_change_7d']}")
+                bits.append(f"range {m['min_value']}..{m['max_value']}")
+                lines.append(f"- {name}: " + ", ".join(bits))
     if ctx.exercises:
         source = (
             "the live Forma exercise catalogue"
@@ -187,6 +210,7 @@ class Orchestrator:
         *,
         grounded_only: bool = False,
         user_context: UserContext | None = None,
+        history: list[AIMessage] | None = None,
     ) -> ChatResponse:
         safety = scan_user_message(message)
         if user_context is not None:
@@ -200,10 +224,23 @@ class Orchestrator:
                 "in CONTEXT, answer that it is not available in the logged data."
             )
 
-        req = ProviderRequest(
-            system=system,
-            messages=[{"role": "user", "content": self._build_chat_prompt(message, ctx, safety)}],
+        # Prior turns are client-supplied context for this call only; only
+        # user/assistant roles are forwarded (a client-sent `system` turn is
+        # dropped so it can never override the system prompt).
+        messages: list[dict[str, str]] = []
+        for turn in history or []:
+            if turn.role in ("user", "assistant") and turn.content.strip():
+                messages.append(
+                    {"role": turn.role, "content": turn.content.strip()}
+                )
+        messages.append(
+            {
+                "role": "user",
+                "content": self._build_chat_prompt(message, ctx, safety),
+            }
         )
+
+        req = ProviderRequest(system=system, messages=messages)
         res = await self._call(req)
         ensure_token_budget(res.input_tokens, res.output_tokens)
         out = postprocess(res.text)

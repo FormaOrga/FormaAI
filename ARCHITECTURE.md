@@ -16,8 +16,8 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    ├─ 2. CONTEXT         app/context — scoped retrieval from FormaBackend:
    │                      catalog (live GET /api/exercises when it ships,
    │                      else offline mirror), workouts, meals, hydration,
-   │                      profile — only the parts the request's scope asks
-   │                      for (data minimization, spec §3).
+   │                      progress, profile — only the parts the request's
+   │                      scope asks for (data minimization, spec §3).
    │                      Missing endpoints → `limitations` notes, never a
    │                      500. The user's JWT is forwarded so ownership
    │                      checks stay server-side in the .NET API.
@@ -159,5 +159,7 @@ seam to negotiate.
   in a deployed environment.
 - `FORMA_DEV_SAMPLE_PROGRESS=true` does the same for progress insights
   (`app/progress.py`, 4 weeks of synthetic weight/waist readings).
-- The service never writes; it is stateless (conversation memory is a
-  Phase-2 item behind `conversation_id`).
+- The service never writes; it is stateless. Chat accepts optional
+  client-supplied `history` (`AIMessage` turns, bounded, role-filtered)
+  for multi-turn context; conversation storage/retention remains an open
+  product decision (spec §18).

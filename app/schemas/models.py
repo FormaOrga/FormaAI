@@ -108,16 +108,27 @@ class ContextScope(BaseModel):
     exercises: bool = Field(default=False, description="Pull in the exercise catalogue")
     nutrition: bool = Field(default=False)
     hydration: bool = Field(default=False)
+    progress: bool = Field(
+        default=False, description="Pull in body-measurement progress entries"
+    )
 
 
 class AIMessage(BaseModel):
+    """One prior chat turn. Client-supplied history is stateless context:
+    the service never stores conversations (spec §18 open items). Only
+    `user`/`assistant` turns are forwarded to the model; `system` is
+    ignored so the client cannot override the system prompt."""
+
     role: Literal["user", "assistant", "system"]
-    content: str
+    content: str = Field(..., min_length=1, max_length=4000)
 
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
     conversation_id: str | None = None
+    # Optional prior turns (oldest first, bounded). The client owns
+    # persistence/retention; the server only forwards them for this call.
+    history: list[AIMessage] = Field(default_factory=list, max_length=20)
     scope: ContextScope = Field(default_factory=ContextScope)
     # When True the model must answer strictly from supplied context.
     grounded_only: bool = Field(default=False)

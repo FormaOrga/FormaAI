@@ -61,7 +61,7 @@ class GeminiProvider(BaseProvider):
 
         contents = [
             {
-                "role": "user" if m["role"] != "system" else "user",
+                "role": "model" if m["role"] == "assistant" else "user",
                 "parts": [{"text": "\n\n".join(
                     [m["content"]] if m["role"] != "system" else [req.system, m["content"]]
                 )}],
