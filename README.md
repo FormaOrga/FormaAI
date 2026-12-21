@@ -22,13 +22,26 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   targets, patterns and equipment are computed **deterministically** from
   the exercise catalogue (never left to the model to guess); the LLM only
   adds qualitative interpretation.
+- `POST /api/ai/insights/nutrition` — grounded meal summary. All numbers
+  (totals, macro energy split, kcal by meal type, delta vs a supplied
+  target) are computed **deterministically** in `app/nutrition`; the LLM
+  only interprets. Until the backend ships a meal endpoint, data comes
+  from client-supplied logs or a clearly-flagged offline preview sample —
+  never silently invented.
+- `POST /api/ai/insights/hydration` — same pattern for water intake
+  (total/average + delta vs a target; no universal "you must drink X"
+  claims, per spec §7).
+- `POST /api/ai/feedback` — records user feedback in a bounded in-process
+  store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
+  loop.
 - `POST /api/ai/skills/run` — agentic skill registry (`app/skills`).
-  `exercise_comparison` is wired to the same deterministic math;
-  `training_plan_suggestion` and `nutrition_guidance` are explicit
-  `status="placeholder"` stubs that report the data they are waiting on
-  (`wired: false`), so nothing pretends to work before it does.
+  `exercise_comparison` and `nutrition_guidance` are wired to the same
+  deterministic math as the endpoints above;
+  `training_plan_suggestion` is an explicit `status="placeholder"` stub
+  that reports the data it is waiting on (`wired: false`), so nothing
+  pretends to work before it does.
 
-Both endpoints run on the **mock provider** with zero API keys, so the
+All endpoints run on the **mock provider** with zero API keys, so the
 service is fully testable offline.
 
 ## Quickstart
@@ -62,8 +75,8 @@ backend's `JwtSettings`). Set `AUTH_ENFORCE_JWT=false` for local-only dev.
 ```
 
 The suite is fully offline (mock provider, no network) and covers the
-deterministic muscle/volume math, catalog fallback, safety layer and the
-HTTP contract.
+deterministic muscle/volume and nutrition/hydration math, catalog
+fallback, safety layer, skill registry and the HTTP contract.
 
 ## Repository layout
 
@@ -77,7 +90,9 @@ app/
   providers/      provider adapters (gemini / openai-compatible / mock)
   schemas/        request/response contracts + backend payload models
   skills/         agentic skill registry (wired + explicit placeholder skills)
-  deterministic.py  all math done in code (volumes, muscle splits, goals)
+  deterministic.py  all training math done in code (volumes, muscle splits, goals)
+  nutrition.py    all nutrition/hydration math + offline sample data
+  feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite
 docs/spec.md      product & technical specification (the working spec)

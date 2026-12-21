@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-from app.schemas import Exercise, UserContext, WorkoutSummary
+from app.schemas import Exercise, MealEntry, UserContext, WaterEntry, WorkoutSummary
 from app.settings import get_forma_settings
 from app.utils.logging import get_logger
 
@@ -163,6 +163,109 @@ class FormaClient:
                     ctx.user = self._map_user(u)
 
         return ctx
+
+    # ------------------------------------------------------------------
+    # Scoped reads for the nutrition/hydration insights (Phase 1).
+    # Both endpoints are missing in the backend today (the entities
+    # `Meal`/`MealFoodItem`/`FoodItem`/`WaterIntake` exist, but no
+    # controllers expose them). These helpers are written against the DTO
+    # contract proposed to the backend (see ARCHITECTURE.md) and degrade
+    # to an empty list on any miss — the caller then falls back to
+    # client-supplied or preview data.
+    # ------------------------------------------------------------------
+    async def fetch_meals(self, token: str | None) -> list[MealEntry]:
+        if not token:
+            return []
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            raw = await self._get(client, "/api/meals", token)
+        return _parse_meals(raw)
+
+    async def fetch_water(self, token: str | None) -> list[WaterEntry]:
+        if not token:
+            return []
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            raw = await self._get(client, "/api/hydration", token)
+        return _parse_water(raw)
+
+
+def _first_key(d: dict[str, Any], *names: str) -> Any:
+    for n in names:
+        if n in d:
+            return d[n]
+    return None
+
+
+def _parse_meals(raw: Any) -> list[MealEntry]:
+    """Map a `GET /meals` body into validated entries (lenient shapes).
+
+    Accepts a bare list or `{"meals": [...]}`. Food items are accepted
+    flattened (per-100 g values on the item) or nested under `food`.
+    Rows that fail validation are skipped with a warning, never fatal.
+    """
+    if not isinstance(raw, dict):
+        return []
+    rows = raw.get("meals") or (raw if isinstance(raw, list) else None)
+    if not isinstance(rows, list):
+        return []
+    out: list[MealEntry] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        items: list[dict[str, Any]] = []
+        for item in (
+            _first_key(row, "items", "mealFoodItems", "foods") or []
+        ):
+            if not isinstance(item, dict):
+                continue
+            f = item.get("food") if isinstance(item.get("food"), dict) else {}
+            merged = {**f, **item}
+            items.append(
+                {
+                    "name": _first_key(merged, "name") or "",
+                    "quantity_grams": _first_key(merged, "quantity_grams", "quantityGrams"),
+                    "calories_per_100g": _first_key(merged, "calories_per_100g", "caloriesPer100g"),
+                    "protein_per_100g": _first_key(merged, "protein_per_100g", "proteinPer100g"),
+                    "carbs_per_100g": _first_key(merged, "carbs_per_100g", "carbsPer100g"),
+                    "fats_per_100g": _first_key(merged, "fats_per_100g", "fatsPer100g"),
+                }
+            )
+        try:
+            out.append(
+                MealEntry(
+                    id=str(_first_key(row, "id") or ""),
+                    logged_at=str(_first_key(row, "logged_at", "loggedAt") or ""),
+                    type=_first_key(row, "type"),
+                    notes=_first_key(row, "notes"),
+                    foods=items,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad row must not kill the list
+            logger.warning("skipping invalid meal row %r: %s", row.get("id"), exc)
+    return out
+
+
+def _parse_water(raw: Any) -> list[WaterEntry]:
+    if not isinstance(raw, dict):
+        return []
+    rows = raw.get("water") or raw.get("intake") or (raw if isinstance(raw, list) else None)
+    if not isinstance(rows, list):
+        return []
+    out: list[WaterEntry] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            out.append(
+                WaterEntry(
+                    id=str(_first_key(row, "id") or ""),
+                    logged_at=str(_first_key(row, "logged_at", "loggedAt") or ""),
+                    amount_ml=_first_key(row, "amount_ml", "amountMl"),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("skipping invalid water row %r: %s", row.get("id"), exc)
+    return out
+
 
     @staticmethod
     def _map_user(raw: dict[str, Any]) -> UserContext | None:

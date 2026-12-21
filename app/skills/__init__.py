@@ -8,9 +8,10 @@ seam where agentic features are added incrementally:
 - **wired skills** compute from structured context in code and may be
   followed by a model explanation in the orchestrator (the model never
   invents the numbers);
-- **placeholder skills** return ``status="placeholder"`` / ``wired: False``
-  plus the exact data/heuristics they are waiting on, so unfinished work
-  stays visible instead of silently faking an answer.
+- **placeholder skills** (today: ``training_plan_suggestion``) return
+  ``status="placeholder"`` / ``wired: False`` plus the exact
+  data/heuristics they are waiting on, so unfinished work stays visible
+  instead of silently faking an answer.
 
 The production HTTP path (``/api/ai/chat``, ``/api/ai/exercise-compare``)
 stays as-is; this layer does not bypass it. See ARCHITECTURE.md.
@@ -128,23 +129,73 @@ class TrainingPlanSkill(BaseSkill):
 
 
 class NutritionGuidanceSkill(BaseSkill):
-    """Grounded nutrition/hydration guidance once meal logs are available."""
+    """Deterministic nutrition/hydration facts from supplied meal/water logs.
+
+    Wired for the deterministic core: totals, macro splits and delta vs a
+    supplied target are computed in code (``app/nutrition``) from the meal
+    and/or water logs in the payload — the same numbers the
+    ``/api/ai/insights/nutrition|hydration`` endpoints use. Qualitative
+    interpretation is layered on by those endpoints (model), never here.
+    What is still missing upstream is the *backend read* of meal/hydration
+    logs (the entities exist in FormaBackend, no controllers yet) — that
+    is reported in ``data.backend_needs`` and does not block this skill.
+    """
 
     name = "nutrition_guidance"
 
     def run(self, request: SkillRequest) -> SkillResult:
+        from app.nutrition import hydration_facts, nutrition_facts
+
+        meals_raw = request.payload.get("meals") or []
+        water_raw = request.payload.get("water") or request.payload.get("hydration") or []
+        if not isinstance(meals_raw, list) or not isinstance(water_raw, list):
+            return SkillResult(
+                skill_name=self.name,
+                status="invalid_request",
+                summary="payload.meals and payload.water must be lists of log entries.",
+                data={"wired": True},
+            )
+        if not meals_raw and not water_raw:
+            return SkillResult(
+                skill_name=self.name,
+                status="invalid_request",
+                summary=(
+                    "Provide payload.meals and/or payload.water; without "
+                    "logged entries there is nothing to compute."
+                ),
+                data={"wired": True, "required": "payload.meals or payload.water"},
+            )
+
+        from app.schemas import MealEntry, WaterEntry
+
+        meals = [MealEntry.model_validate(m) for m in meals_raw if isinstance(m, dict)]
+        waters = [WaterEntry.model_validate(w) for w in water_raw if isinstance(w, dict)]
+
+        data: dict[str, object] = {"wired": True}
+        if meals:
+            facts = nutrition_facts(meals)
+            target = request.payload.get("protein_target_g")
+            if isinstance(target, (int, float)) and target > 0:
+                facts["protein_target_g"] = float(target)
+                facts["protein_delta_g"] = round(facts["protein_g"] - float(target), 1)
+            data["nutrition"] = facts
+        if waters:
+            h = hydration_facts(waters)
+            target_ml = request.payload.get("target_ml")
+            if isinstance(target_ml, (int, float)) and target_ml > 0:
+                h["target_ml"] = float(target_ml)
+                h["delta_ml"] = round(h["total_ml"] - float(target_ml), 1)
+            data["hydration"] = h
+
         return SkillResult(
             skill_name=self.name,
-            status="placeholder",
+            status="ok",
             summary=(
-                "Not wired yet: needs meal/hydration logs and user targets "
-                "before making grounded suggestions."
+                "Deterministic nutrition/hydration totals computed from the "
+                "supplied logs. Use /api/ai/insights/nutrition or "
+                "/hydration for the model interpretation."
             ),
-            data={
-                "suggestion": None,
-                "wired": False,
-                "needs": ["nutrition/hydration read endpoints", "target heuristics"],
-            },
+            data=data,
         )
 
 

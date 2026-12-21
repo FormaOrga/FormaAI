@@ -95,7 +95,8 @@ class Feature(str, Enum):
     CHAT = "chat"
     EXERCISE_COMPARISON = "exercise_comparison"
     WORKOUT_INSIGHTS = "workout_insights"  # Phase 2
-    NUTRITION_INSIGHTS = "nutrition_insights"  # Phase 2
+    NUTRITION_INSIGHTS = "nutrition_insights"  # Phase 1 (deterministic + interpretation)
+    HYDRATION_INSIGHTS = "hydration_insights"  # Phase 1 (deterministic + interpretation)
     PROGRESS_INSIGHTS = "progress_insights"  # Phase 2
 
 
@@ -196,6 +197,97 @@ class InsightEnvelope(BaseModel):
 class AIApiError(BaseModel):
     code: str
     message: str
+
+
+# --------------------------------------------------------------------------
+# Nutrition & hydration insights (Phase 1)
+# --------------------------------------------------------------------------
+
+
+class FoodEntry(BaseModel):
+    """One logged food (per 100 g values + quantity)."""
+
+    model_config = _backend_config
+
+    name: str = ""
+    quantity_grams: float | None = None
+    calories_per_100g: float | None = None
+    protein_per_100g: float | None = None
+    carbs_per_100g: float | None = None
+    fats_per_100g: float | None = None
+
+
+class MealEntry(BaseModel):
+    """One logged meal (backend `Meal` + `MealFoodItem` + `FoodItem`)."""
+
+    model_config = _backend_config
+
+    id: str
+    logged_at: str
+    type: str | None = Field(default=None, description="Breakfast|Lunch|Dinner|Snack or enum value")
+    notes: str | None = None
+    foods: list[FoodEntry] = Field(default_factory=list)
+
+
+class WaterEntry(BaseModel):
+    """One logged water intake (backend `WaterIntake`)."""
+
+    model_config = _backend_config
+
+    id: str
+    logged_at: str
+    amount_ml: float | None = None
+
+
+class NutritionInsightRequest(BaseModel):
+    date_range_days: int = Field(default=1, ge=1, le=31)
+    question: str | None = Field(default=None, max_length=1000)
+    # Targets supplied while the backend has no nutrition goals endpoint:
+    # the model never invents them; they are treated as user claims.
+    protein_target_g: float | None = Field(default=None, gt=0)
+    calories_target_kcal: float | None = Field(default=None, gt=0)
+    # Client-supplied logs until GET /meals exists (same pattern as chat).
+    meals: list[MealEntry] | None = None
+    source: str | None = Field(
+        default=None,
+        description="Optional provenance label for client-supplied/preview data",
+    )
+
+
+class NutritionInsightResponse(InsightEnvelope):
+    """Envelope plus the authoritative numbers (computed in code)."""
+
+    feature: Literal["nutrition_insights"]
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class HydrationInsightRequest(BaseModel):
+    date_range_days: int = Field(default=1, ge=1, le=31)
+    question: str | None = Field(default=None, max_length=1000)
+    # While the backend has no per-user hydration goal: treated as a user
+    # claim, never invented by the model. Spec §7: no universal amount.
+    target_ml: float | None = Field(default=None, gt=0)
+    entries: list[WaterEntry] | None = None
+    source: str | None = Field(
+        default=None,
+        description="Optional provenance label for client-supplied/preview data",
+    )
+
+
+class HydrationInsightResponse(InsightEnvelope):
+    feature: Literal["hydration_insights"]
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class FeedbackRequest(BaseModel):
+    feature: str = Field(..., min_length=1)
+    helpful: bool | None = None
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class FeedbackResponse(BaseModel):
+    ok: bool
+    count: int = Field(..., description="Stored feedback entries (bounded)")
 
 
 class SkillInvocationRequest(BaseModel):

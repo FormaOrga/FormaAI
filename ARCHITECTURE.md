@@ -7,6 +7,7 @@ coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
 
 ```
 Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
+                       | /api/ai/insights/nutrition | /api/ai/insights/hydration
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
    │                      backend issues (shared secret/issuer/audience);
@@ -17,10 +18,14 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    │                      Missing endpoints → `limitations` notes, never a
    │                      500. The user's JWT is forwarded so ownership
    │                      checks stay server-side in the .NET API.
-   ├─ 3. PRE-CALC        app/deterministic — all math in code: muscle
-   │                      splits (primary/secondary by ≥40% share, with
-   │                      display-name merging), weighted muscle volume,
-   │                      session totals. The model never does arithmetic.
+   ├─ 3. PRE-CALC        app/deterministic + app/nutrition — all math in
+   │                      code: muscle splits (primary/secondary by ≥40%
+   │                      share, display-name merging), weighted muscle
+   │                      volume, session totals, nutrition totals
+   │                      (per-100 g scaling, 4/4/9 kcal g⁻¹ energy split,
+   │                      kcal by meal type, delta vs target), hydration
+   │                      totals/averages. The model never does
+   │                      arithmetic.
    ├─ 4. MODEL           app/providers — vendor-agnostic adapter.
    │                      Provider+model is pure configuration
    │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
@@ -41,7 +46,8 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
 ## Key invariants (do not break)
 
 1. **The model never computes.** Volumes, averages, muscle splits live in
-   `app/deterministic.py` and are tested.
+   `app/deterministic.py`; nutrition/hydration totals in
+   `app/nutrition.py`. Both are tested.
 2. **No invented data.** If a fact is not in scoped context, the answer
    says so — enforced by prompt *and* by the limitations plumbing.
 3. **Catalog fallback is a feature, not a bug.** `app/data/
@@ -63,12 +69,18 @@ agentic behaviour is added without a new HTTP endpoint per capability:
 
 - **Wired skills** compute from structured payload in code. Today
   `exercise_comparison` is wired to the same `primary_secondary` math as
-  the comparison endpoint; the LLM only adds qualitative notes in the
-  orchestrator, never the numbers.
-- **Placeholder skills** (`training_plan_suggestion`, `nutrition_guidance`)
-  return `status="placeholder"` + `wired: False` and list in `data.needs`
-  what they are waiting on (backend read endpoints, progression/nutrition
+  the comparison endpoint, and `nutrition_guidance` to the
+  `app/nutrition` meal/hydration math used by the insight endpoints; the
+  LLM only adds qualitative notes in the orchestrator, never the numbers.
+- **Placeholder skills** (today: `training_plan_suggestion`) return
+  `status="placeholder"` + `wired: False` and list in `data.needs` what
+  they are waiting on (the backend workout list, progression
   heuristics). They never fabricate an output to look finished.
+- `nutrition_guidance` is wired (Phase 1): it computes the same
+  deterministic meal/hydration totals as the insight endpoints from
+  logs supplied in the payload, and adds target deltas when a target is
+  given. The backend *read* of meal/hydration logs is still open (see
+  contract table) — the skill itself does not block on it.
 
 The skills layer never persists anything. It is the seam where proposed
 actions become typed results, still under the propose → user approves →
@@ -81,7 +93,24 @@ backend executes rule above.
 | `GET /api/exercises`    | missing (KI-04) → offline mirror | comparison, chat(exercises) |
 | `GET /api/workouts`     | missing (KI-06) → only `GET /workouts/{id}` exists | chat(workouts), Phase 2 |
 | `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
+| `GET /api/meals`        | missing (entities `Meal`/`MealFoodItem`/`FoodItem` exist) → client-supplied logs / flagged preview sample until it ships | insights/nutrition |
+| `GET /api/hydration`    | missing (entity `WaterIntake` exists) → client-supplied / flagged preview until it ships | insights/hydration |
 | `JwtSettings`           | present — same secret/issuer/audience must be shared via env | auth |
+
+Proposed `GET /api/meals` shape (mirrors the entities; per-100 g food
+values from `FoodItem`):
+`{"meals": [{"id", "loggedAt", "type": "Breakfast|Lunch|Dinner|Snack",
+"notes", "items": [{"quantityGrams", "food": {"name",
+"caloriesPer100g", "proteinPer100g", "carbsPer100g", "fatsPer100g"}}]}]}`
+— the context layer (`app/context._parse_meals`) is already written to
+that contract, leniently (camelCase or snake_case, nested `food` or
+flattened, bare list or wrapped). `GET /api/hydration` proposes
+`{"water": [{"id", "loggedAt", "amountMl"}]}` (`_parse_water`).
+
+`POST /api/ai/feedback` — feedback lives in a bounded in-process ring
+buffer (`app/feedback`) with metadata-only logs and a `/health` counter;
+the first Phase 2 step is routing it to a backend endpoint or eval
+dataset (spec §21).
 
 ## Future direction: agentic actions (not built)
 

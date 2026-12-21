@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from typing import Any
 from dataclasses import replace
 from datetime import datetime, timezone
 
@@ -23,15 +24,25 @@ from app.deterministic import goal_name, muscle_name, primary_secondary
 from app.providers import BaseProvider, ProviderError
 from app.providers.base import ProviderRequest, ProviderResponse
 from app.providers.factory import build_provider
+from app.nutrition import (
+    hydration_facts,
+    nutrition_facts,
+    sample_hydration,
+    sample_meals,
+)
 from app.safety import SafetyCheck, ensure_token_budget, postprocess, scan_user_message
 from app.schemas import (
     ChatResponse,
+    HydrationInsightResponse,
     Exercise,
     ExerciseColumn,
     ExerciseComparisonResponse,
     InsightEnvelope,
     Diagnostics,
+    NutritionInsightResponse,
     UserContext,
+    WaterEntry,
+    MealEntry,
 )
 from app.skills import SkillRequest, SkillResult, execute_skill
 from app.utils import safe_json_parse
@@ -54,6 +65,32 @@ Core rules:
 - If the user asks to change a plan or save a workout, explain that the
   change must be performed and confirmed in the app; you cannot modify data.
 """
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _as_str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(v).strip() for v in value if isinstance(v, (str, int, float)) and str(v).strip()]
+
+
+def _goal_line(user: UserContext | None) -> str:
+    if user is None:
+        return "User goal: unknown (unauthenticated or no profile endpoint yet)."
+    return f"User goal: {goal_name(user.goal)}."
+
+
+def _diagnostics(orch: "Orchestrator", res: ProviderResponse) -> Diagnostics:
+    return Diagnostics(
+        provider=orch.provider.name,
+        model=res.model or orch.model,
+        latency_ms=res.latency_ms,
+        input_tokens=res.input_tokens,
+        output_tokens=res.output_tokens,
+    )
 
 
 def _format_context(ctx: RetrievedContext) -> str:
@@ -300,6 +337,217 @@ class Orchestrator:
         )
         parts.append("\nRespond with a single JSON object matching:")
         parts.append(json.dumps(schema))
+        return "\n".join(parts)
+
+    # ------------------------------------------------------------------
+    # Nutrition & hydration insights (Phase 1)
+    # ------------------------------------------------------------------
+    async def nutrition(
+        self,
+        meals: list[MealEntry],
+        *,
+        days: int,
+        protein_target_g: float | None,
+        calories_target_kcal: float | None,
+        question: str | None,
+        user: UserContext | None,
+        used_preview: bool,
+    ) -> NutritionInsightResponse:
+        """Deterministic totals + model interpretation of logged meals."""
+        facts = nutrition_facts(meals)
+        if protein_target_g is not None:
+            facts["protein_target_g"] = protein_target_g
+            facts["protein_delta_g"] = round(facts["protein_g"] - protein_target_g, 1)
+        if calories_target_kcal is not None:
+            facts["calories_target_kcal"] = calories_target_kcal
+            facts["calories_delta_kcal"] = round(
+                facts["total_calories_kcal"] - calories_target_kcal, 1
+            )
+
+        limitations: list[str] = []
+        if used_preview:
+            limitations.append(
+                "No meal logs were available (the backend's meal endpoint "
+                "is not shipped yet); these figures are PREVIEW sample data "
+                "for demonstration, not the user's real logs."
+            )
+        if facts["meal_count"] == 0:
+            limitations.append("No meals with food items were logged in the window.")
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "observations": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["summary"],
+        }
+
+        if facts["meal_count"] == 0:
+            return NutritionInsightResponse(
+                feature="nutrition_insights",
+                summary=(
+                    "No meal data with nutrition values was logged in this "
+                    "window, so there is nothing to analyze yet."
+                ),
+                observations=[],
+                recommendations=["Log meals in the app to get a grounded summary."],
+                limitations=limitations or ["No meal data available."],
+                generated_at=_now_iso(),
+                facts=facts,
+            )
+
+        prompt = self._insight_prompt(
+            feature="nutrition",
+            computed_facts=facts,
+            extra_lines=[
+                f"Window: last {days} day(s).",
+                _goal_line(user),
+                (f"User question: {question}" if question else ""),
+            ],
+            task=(
+                "Interpret these PRE-COMPUTED nutrition facts. The numbers "
+                "are authoritative — never recompute, correct, or invent "
+                "any value. Frame any suggestion as general guidance for "
+                "the user's goal; do not prescribe diets, and do not infer "
+                "deficiencies or medical conditions (spec §6)."
+            ),
+        )
+        res = await self._call(
+            ProviderRequest(
+                system=SYSTEM_BASE
+                + "\nTask: nutrition insight. Output strict JSON matching "
+                  "the provided schema.",
+                messages=[{"role": "user", "content": prompt}],
+                response_schema=schema,
+            )
+        )
+        ensure_token_budget(res.input_tokens, res.output_tokens)
+        parsed = safe_json_parse(res.text) or {}
+        summary = postprocess(str(parsed.get("summary", "") or "")).answer
+        return NutritionInsightResponse(
+            feature="nutrition_insights",
+            summary=summary or (
+                f"Computed nutrition facts for {days} day(s); see `facts`."
+            ),
+            observations=_as_str_list(parsed.get("observations")),
+            recommendations=_as_str_list(parsed.get("recommendations")),
+            limitations=limitations,
+            source_record_ids=[m.id for m in meals if m.id],
+            generated_at=_now_iso(),
+            diagnostics=_diagnostics(self, res),
+            facts=facts,
+        )
+
+    async def hydration(
+        self,
+        entries: list[WaterEntry],
+        *,
+        days: int,
+        target_ml: float | None,
+        question: str | None,
+        user: UserContext | None,
+        used_preview: bool,
+    ) -> HydrationInsightResponse:
+        facts = hydration_facts(entries)
+        if target_ml is not None:
+            facts["target_ml"] = target_ml
+            facts["delta_ml"] = round(facts["total_ml"] - target_ml, 1)
+
+        limitations: list[str] = []
+        if used_preview:
+            limitations.append(
+                "No hydration logs were available (the backend's water "
+                "endpoint is not shipped yet); these figures are PREVIEW "
+                "sample data for demonstration, not the user's real logs."
+            )
+        if facts["entry_count"] == 0:
+            limitations.append("No water intake was logged in the window.")
+
+        if facts["entry_count"] == 0:
+            return HydrationInsightResponse(
+                feature="hydration_insights",
+                summary=(
+                    "No water intake was logged in this window, so there "
+                    "is nothing to summarize yet."
+                ),
+                observations=[],
+                recommendations=["Log water in the app to get a grounded summary."],
+                limitations=limitations or ["No hydration data available."],
+                generated_at=_now_iso(),
+                facts=facts,
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "observations": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["summary"],
+        }
+        prompt = self._insight_prompt(
+            feature="hydration",
+            computed_facts=facts,
+            extra_lines=[
+                f"Window: last {days} day(s).",
+                _goal_line(user),
+                (f"User question: {question}" if question else ""),
+            ],
+            task=(
+                "Interpret these PRE-COMPUTED hydration facts. The numbers "
+                "are authoritative — never recompute or invent any value. "
+                "Per spec §7: do not infer dehydration, and do not present "
+                "a universal exact requirement as right for everyone — "
+                "needs vary with activity, climate, and body size."
+            ),
+        )
+        res = await self._call(
+            ProviderRequest(
+                system=SYSTEM_BASE
+                + "\nTask: hydration insight. Output strict JSON matching "
+                  "the provided schema.",
+                messages=[{"role": "user", "content": prompt}],
+                response_schema=schema,
+            )
+        )
+        ensure_token_budget(res.input_tokens, res.output_tokens)
+        parsed = safe_json_parse(res.text) or {}
+        summary = postprocess(str(parsed.get("summary", "") or "")).answer
+        return HydrationInsightResponse(
+            feature="hydration_insights",
+            summary=summary or (
+                f"Computed hydration facts for {days} day(s); see `facts`."
+            ),
+            observations=_as_str_list(parsed.get("observations")),
+            recommendations=_as_str_list(parsed.get("recommendations")),
+            limitations=limitations,
+            source_record_ids=[e.id for e in entries if e.id],
+            generated_at=_now_iso(),
+            diagnostics=_diagnostics(self, res),
+            facts=facts,
+        )
+
+    @staticmethod
+    def _insight_prompt(
+        *, feature: str, computed_facts: dict, extra_lines: list[str], task: str
+    ) -> str:
+        parts = [
+            f"PRE-COMPUTED {feature.upper()} FACTS (authoritative, computed in code):",
+            json.dumps(computed_facts, indent=2),
+            "",
+        ]
+        parts.extend(line for line in extra_lines if line)
+        parts.append(f"\n{task}")
+        parts.append(
+            "\nRespond with a single JSON object matching:"
+            "\n{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},"
+            "\"observations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+            "\"recommendations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},"
+            "\"required\":[\"summary\"]}"
+        )
         return "\n".join(parts)
 
     # ------------------------------------------------------------------

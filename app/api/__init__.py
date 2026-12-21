@@ -16,8 +16,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
-from app.auth import AuthenticationError, Identity, get_identity
+from app.auth import Identity, get_identity
 from app.context import FormaClient
+from app.feedback import sink as feedback_sink
+from app.nutrition import filter_recent, filter_recent_water
 from app.orchestrator import Orchestrator
 from app.providers import ProviderError
 from app.providers.factory import build_provider
@@ -26,8 +28,15 @@ from app.schemas import (
     ChatResponse,
     ExerciseComparisonRequest,
     ExerciseComparisonResponse,
+    FeedbackRequest,
+    FeedbackResponse,
+    HydrationInsightRequest,
+    HydrationInsightResponse,
+    NutritionInsightRequest,
+    NutritionInsightResponse,
     SkillInvocationRequest,
     SkillInvocationResponse,
+    WaterEntry,
     UserContext,
 )
 from app.skills import SkillRequest, execute_skill
@@ -47,7 +56,11 @@ async def health() -> dict:
         "provider": provider.name,
         "model": model,
         "provider_healthy": provider.healthy(),
+        "feedback": feedback_sink.stats(),
     }
+
+
+
 
 
 @router.post("/api/ai/chat", response_model=ChatResponse)
@@ -94,6 +107,99 @@ async def exercise_compare(
         return await orchestrator.compare(ctx, note=body.note)
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+# ----------------------------------------------------------------------
+# Deterministic insights (Phase 1): nutrition & hydration.
+# Data flow: backend GET /meals & /api/hydration when they ship (the
+# backend has the entities but no controllers yet), else client-supplied
+# logs, else a clearly-flagged offline preview sample. The model only
+# interprets code-computed facts (spec §12.3).
+# ----------------------------------------------------------------------
+
+
+@router.post("/api/ai/insights/nutrition", response_model=NutritionInsightResponse)
+async def nutrition_insight(
+    body: NutritionInsightRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> NutritionInsightResponse:
+    token = identity.token if identity else None
+    if body.meals is not None:
+        meals = list(body.meals)
+        used_preview = False
+    else:
+        client = FormaClient()
+        meals = await client.fetch_meals(token)
+        used_preview = False
+    meals = filter_recent(body.date_range_days, meals)
+
+    if not meals and used_preview is False and body.meals is None:
+        # Nothing from backend, nothing supplied: preview sample so the
+        # feature is demonstrable end-to-end. Always flagged in `limitations`.
+        from app.nutrition import sample_meals
+
+        meals = filter_recent(body.date_range_days, sample_meals())
+        used_preview = True
+
+    ctx = await FormaClient().gather(token=token, exercises=False)
+    return await orchestrator.nutrition(
+        meals,
+        days=body.date_range_days,
+        protein_target_g=body.protein_target_g,
+        calories_target_kcal=body.calories_target_kcal,
+        question=body.question,
+        user=ctx.user,
+        used_preview=used_preview,
+    )
+
+
+@router.post("/api/ai/insights/hydration", response_model=HydrationInsightResponse)
+async def hydration_insight(
+    body: HydrationInsightRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> HydrationInsightResponse:
+    token = identity.token if identity else None
+    if body.entries is not None:
+        entries = list(body.entries)
+        used_preview = False
+    else:
+        client = FormaClient()
+        entries = await client.fetch_water(token)
+        used_preview = False
+    entries = filter_recent_water(body.date_range_days, entries)
+
+    if not entries and body.entries is None:
+        from app.nutrition import sample_hydration
+
+        entries = filter_recent_water(body.date_range_days, sample_hydration())
+        used_preview = True
+
+    ctx = await FormaClient().gather(token=token, exercises=False)
+    return await orchestrator.hydration(
+        entries,
+        days=body.date_range_days,
+        target_ml=body.target_ml,
+        question=body.question,
+        user=ctx.user,
+        used_preview=used_preview,
+    )
+
+
+@router.post("/api/ai/feedback", response_model=FeedbackResponse)
+async def feedback(
+    body: FeedbackRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> FeedbackResponse:
+    """Record user feedback (spec Phase 1). Bounded, in-process: metadata
+    is logged, the store is a ring buffer, nothing leaves the service."""
+    size = feedback_sink.record(
+        feature=body.feature,
+        helpful=body.helpful,
+        comment=body.comment,
+    )
+    return FeedbackResponse(ok=True, count=size)
 
 
 @router.post("/api/ai/skills/run", response_model=SkillInvocationResponse)

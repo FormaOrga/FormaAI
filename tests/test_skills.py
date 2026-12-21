@@ -7,7 +7,9 @@ from app.skills import SkillRequest, execute_skill
 
 
 def test_placeholder_skills_return_explicit_status():
-    for skill_name in ["training_plan_suggestion", "nutrition_guidance"]:
+    # training_plan_suggestion is still placeholder (needs GET /workouts);
+    # nutrition_guidance was wired in Phase 1 to the deterministic math.
+    for skill_name in ["training_plan_suggestion"]:
         result = execute_skill(
             SkillRequest(skill_name=skill_name, payload={"sample": True})
         )
@@ -16,6 +18,56 @@ def test_placeholder_skills_return_explicit_status():
         assert result.data["wired"] is False
         # Placeholders say what they are waiting on.
         assert result.data["needs"]
+
+
+def test_nutrition_skill_computes_deterministic_facts():
+    result = execute_skill(
+        SkillRequest(
+            skill_name="nutrition_guidance",
+            payload={
+                "meals": [
+                    {
+                        "id": "m1",
+                        "logged_at": "2026-12-21T08:00",
+                        "type": "breakfast",
+                        "foods": [
+                            {
+                                "name": "Oats",
+                                "quantity_grams": 60,
+                                "calories_per_100g": 366,
+                                "protein_per_100g": 13,
+                                "carbs_per_100g": 59,
+                                "fats_per_100g": 6.5,
+                            }
+                        ],
+                    }
+                ],
+                "water": [
+                    {"id": "w1", "logged_at": "2026-12-21T08:00", "amount_ml": 250},
+                    {"id": "w2", "logged_at": "2026-12-21T12:00", "amount_ml": 500},
+                ],
+                "protein_target_g": 20,
+            },
+        )
+    )
+    assert result.status == "ok"
+    assert result.data["wired"] is True
+    n = result.data["nutrition"]
+    # 60 g of 366 kcal/100g -> 219.6 kcal; protein 60/100*13 = 7.8 g,
+    # delta vs 20 g target = -12.2.
+    assert n["total_calories_kcal"] == 219.6
+    assert n["protein_g"] == 7.8
+    assert n["protein_delta_g"] == -12.2
+    h = result.data["hydration"]
+    assert h["total_ml"] == 750
+    assert h["average_ml"] == 375.0
+
+
+def test_nutrition_skill_requires_logs():
+    result = execute_skill(
+        SkillRequest(skill_name="nutrition_guidance", payload={})
+    )
+    assert result.status == "invalid_request"
 
 
 def test_exercise_comparison_skill_is_wired_deterministically():
