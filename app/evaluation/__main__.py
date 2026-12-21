@@ -39,6 +39,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run only this golden case id (repeatable)",
     )
     parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        help="seconds to pause between cases (useful for free-tier rate limits)",
+    )
+    parser.add_argument(
         "--verbose", action="store_true", help="print per-case check details"
     )
     args = parser.parse_args(argv)
@@ -55,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         wanted = set(args.case_ids)
         selected = [case for case in EVAL_CASES if case.id in wanted]
 
-    scorecard = run_evaluation(mode=args.mode, cases=selected)
+    scorecard = run_evaluation(mode=args.mode, cases=selected, delay=args.delay)
     counts = scorecard.check_counts()
     cases_passed = sum(1 for c in scorecard.cases if c.passed)
     print(

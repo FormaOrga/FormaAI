@@ -11,13 +11,17 @@ python -m app.evaluation --mode offline
 
 # With a real free-tier provider (scores actual model prose too)
 AI_PROVIDER=groq AI_API_KEY="$GROQ_API_KEY" AI_MODEL=openai/gpt-oss-120b \
-  python -m app.evaluation --mode live --markdown scorecard.md --json scorecard.json
+  python -m app.evaluation --mode live --delay 5 \
+  --markdown scorecard.md --json scorecard.json
 ```
 
 Exit code is `0` only when every case passes. `--verbose` prints every
 check; the Markdown/JSON artifacts are suitable for attaching to a release
 review. Re-run one or more cases with repeated `--case <id>` flags (useful
-when debugging or working around a free-tier rate limit).
+when debugging or working around a free-tier rate limit). `--delay`
+seconds pauses between cases so live runs against free-tier token-per-minute
+limits do not trip HTTP 429s; a 429/transport failure shows up as a failed
+`http_status` check with the error detail.
 
 ## What the runner isolates
 

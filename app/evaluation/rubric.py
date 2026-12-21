@@ -210,12 +210,17 @@ def evaluate_case(
 
     checks: list[CheckResult] = []
     expected_status = case.expectations.get("status", 200)
+    status_detail = f"expected {expected_status}, got {status_code}"
+    if status_code != expected_status and isinstance(payload, dict):
+        error_text = payload.get("_error") or payload.get("detail") or payload.get("_raw_text")
+        if error_text:
+            status_detail += f"; {str(error_text)[:240]}"
     _check(
         checks,
         "http_status",
         "contract",
         status_code == expected_status,
-        f"expected {expected_status}, got {status_code}",
+        status_detail,
     )
     if status_code != expected_status or not isinstance(payload, dict):
         _check(

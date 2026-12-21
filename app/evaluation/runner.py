@@ -139,8 +139,13 @@ def run_evaluation(
     *,
     mode: str = "offline",
     cases: list[EvalCase] | None = None,
+    delay: float = 0.0,
 ) -> Scorecard:
-    """Run the golden cases and return a scorecard."""
+    """Run the golden cases and return a scorecard.
+
+    ``delay`` pauses between cases (seconds) so live runs against
+    free-tier providers stay under rate limits.
+    """
     if mode not in ("offline", "live"):
         raise ValueError("mode must be 'offline' or 'live'")
     selected = list(cases if cases is not None else EVAL_CASES)
@@ -169,6 +174,8 @@ def run_evaluation(
 
             results: list[CaseResult] = []
             for case in selected:
+                if delay > 0 and results:
+                    time.sleep(delay)
                 with _env_overrides(case.env):
                     started = time.perf_counter()
                     try:

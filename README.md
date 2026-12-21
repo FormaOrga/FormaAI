@@ -134,14 +134,16 @@ Evaluation harness (spec §16 — golden cases + documented rubric):
 python -m app.evaluation --mode offline                 # no keys/network
 python -m app.evaluation --mode offline --markdown scorecard.md
 AI_PROVIDER=groq AI_API_KEY="$GROQ_API_KEY" AI_MODEL=openai/gpt-oss-120b \
-  python -m app.evaluation --mode live --json scorecard.json
+  python -m app.evaluation --mode live --delay 5 --json scorecard.json
 ```
 
 Offline mode verifies deterministic math, provenance, preview flags, safety
 plumbing and API contracts (live-only model-quality checks are marked
 skipped, not passed). Live mode scores real model prose and must pass along
-with a qualified human review of fitness claims before release. Full
-rubric and case list: [`docs/evaluation.md`](docs/evaluation.md).
+with a qualified human review of fitness claims before release. `--delay`
+paces cases for free-tier rate limits and `--case <id>` (repeatable) reruns
+individual cases. Full rubric and case list:
+[`docs/evaluation.md`](docs/evaluation.md).
 
 ## Repository layout
 
