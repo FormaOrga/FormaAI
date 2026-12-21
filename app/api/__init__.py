@@ -1,9 +1,13 @@
 """HTTP API for the Forma AI service (FastAPI).
 
-Endpoints (Phase 1):
+Endpoints:
   GET  /health                    liveness + provider status
   POST /api/ai/chat               grounded assistant answer
   POST /api/ai/exercise-compare   structured exercise comparison
+  POST /api/ai/insights/nutrition deterministic meal summary + interpretation
+  POST /api/ai/insights/hydration deterministic water summary + interpretation
+  POST /api/ai/insights/workouts  deterministic workout review + interpretation
+  POST /api/ai/feedback           bounded feedback sink (Phase 1)
   POST /api/ai/skills/run         invoke a registered agentic skill by name
 
 Auth: every ``/api/ai/*`` route requires a valid Forma-issued JWT unless
@@ -38,8 +42,11 @@ from app.schemas import (
     SkillInvocationResponse,
     WaterEntry,
     UserContext,
+    WorkoutInsightRequest,
+    WorkoutInsightResponse,
 )
 from app.skills import SkillRequest, execute_skill
+from app.workouts import filter_recent_workouts
 
 router = APIRouter()
 
@@ -184,6 +191,46 @@ async def hydration_insight(
         question=body.question,
         user=ctx.user,
         used_preview=used_preview,
+    )
+
+
+@router.post("/api/ai/insights/workouts", response_model=WorkoutInsightResponse)
+async def workout_insight(
+    body: WorkoutInsightRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> WorkoutInsightResponse:
+    """Review recent sessions (Phase 2 slice).
+
+    Facts (volume, per-session breakdown, top exercises, muscle emphasis,
+    latest-vs-earlier trend) are computed in code; the model interprets.
+    Workout data: backend GET /api/workouts (KI-06, missing) →
+    client-supplied ``workouts`` → dev-only preview sample when
+    FORMA_DEV_SAMPLE_WORKOUTS=true (always flagged).
+    """
+    token = identity.token if identity else None
+    client = FormaClient()
+    if body.workouts is not None:
+        workouts = list(body.workouts)
+        ctx = await client.gather(
+            token=token, exercises=True, recent_workouts=False
+        )
+        used_preview = False
+    else:
+        ctx = await client.gather(
+            token=token, exercises=True, recent_workouts=True
+        )
+        workouts = ctx.workouts
+        used_preview = ctx.workouts_is_preview
+    workouts = filter_recent_workouts(body.days, workouts)
+    return await orchestrator.workout_review(
+        workouts,
+        exercises=ctx.exercises,
+        days=body.days,
+        question=body.question,
+        user=ctx.user,
+        used_preview=used_preview and bool(workouts),
+        context_limitations=ctx.limitations,
     )
 
 

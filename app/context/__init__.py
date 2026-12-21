@@ -61,6 +61,9 @@ class RetrievedContext:
     # Provenance: True when the exercise data came from the live backend,
     # False when it came from the offline seed mirror.
     catalogue_is_live: bool = False
+    # True when workouts came from the dev-only synthetic sample
+    # (FORMA_DEV_SAMPLE_WORKOUTS=true), never from the backend.
+    workouts_is_preview: bool = False
     # The exercise ids the caller asked about (for features like compare).
     requested_ids: list[str] = field(default_factory=list)
 
@@ -147,6 +150,20 @@ class FormaClient:
                 if wo and isinstance(wo, dict) and wo.get("workouts"):
                     ctx.workouts = [WorkoutSummary.model_validate(w) for w in wo["workouts"]]
                     ctx.source_record_ids = [w.id for w in ctx.workouts]
+                elif get_forma_settings().dev_sample_workouts:
+                    # Explicit dev/demo opt-in (FORMA_DEV_SAMPLE_WORKOUTS=true):
+                    # synthetic data, always flagged so it cannot pass as real.
+                    from app.workouts import sample_workouts
+
+                    ctx.workouts = sample_workouts()
+                    ctx.workouts_is_preview = True
+                    ctx.source_record_ids = [w.id for w in ctx.workouts]
+                    ctx.limitations.append(
+                        "Workout history comes from PREVIEW sample data "
+                        "(FORMA_DEV_SAMPLE_WORKOUTS=true), not the user's "
+                        "real training record; backend GET /api/workouts "
+                        "(KI-06) is not shipped yet."
+                    )
                 else:
                     ctx.limitations.append(
                         "Workout history is not available from the backend "

@@ -31,6 +31,12 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 - `POST /api/ai/insights/hydration` — same pattern for water intake
   (total/average + delta vs a target; no universal "you must drink X"
   claims, per spec §7).
+- `POST /api/ai/insights/workouts` — workout review over a date window
+  (Phase 2 slice): code-computed volume, per-session breakdown, top
+  exercises, muscle emphasis (via the catalogue) and latest-vs-earlier
+  trend; the model interprets only. Uses client-supplied workouts or —
+  with `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev/demo only) — clearly-flagged
+  preview history until the backend ships `GET /api/workouts`.
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
@@ -92,6 +98,7 @@ app/
   skills/         agentic skill registry (wired + explicit placeholder skills)
   deterministic.py  all training math done in code (volumes, muscle splits, goals)
   nutrition.py    all nutrition/hydration math + offline sample data
+  workouts.py     workout review math + dev-only preview workout sample
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite
@@ -100,7 +107,9 @@ docs/spec.md      product & technical specification (the working spec)
 
 ## Roadmap (per spec)
 
-- **Phase 2** — personalized insights: workout review, trend explanations
-  (needs `GET /workouts` list on the backend — KI-06)
+- **Phase 2** — personalized insights: workout review + trend explanations
+  (endpoint shipped against the planned `GET /workouts` contract; demo it
+  now with `FORMA_DEV_SAMPLE_WORKOUTS=true` until the backend list
+  endpoint lands — KI-06)
 - **Phase 3** — InBody report extraction (image → metrics; Gemini vision)
 - **Phase 4** — video form analysis

@@ -8,6 +8,7 @@ coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
 ```
 Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/insights/nutrition | /api/ai/insights/hydration
+                       | /api/ai/insights/workouts
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
    │                      backend issues (shared secret/issuer/audience);
@@ -18,14 +19,16 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    │                      Missing endpoints → `limitations` notes, never a
    │                      500. The user's JWT is forwarded so ownership
    │                      checks stay server-side in the .NET API.
-   ├─ 3. PRE-CALC        app/deterministic + app/nutrition — all math in
-   │                      code: muscle splits (primary/secondary by ≥40%
-   │                      share, display-name merging), weighted muscle
-   │                      volume, session totals, nutrition totals
-   │                      (per-100 g scaling, 4/4/9 kcal g⁻¹ energy split,
-   │                      kcal by meal type, delta vs target), hydration
-   │                      totals/averages. The model never does
-   │                      arithmetic.
+   ├─ 3. PRE-CALC        app/deterministic + app/nutrition + app/workouts
+   │                      — all math in code: muscle splits (primary/
+   │                      secondary by ≥40% share, display-name merging),
+   │                      weighted muscle volume, session totals, nutrition
+   │                      totals (per-100 g scaling, 4/4/9 kcal g⁻¹ energy
+   │                      split, kcal by meal type, delta vs target),
+   │                      hydration totals/averages, workout review
+   │                      (per-session volumes, top exercises, muscle
+   │                      emphasis, latest-vs-earlier trend). The model
+   │                      never does arithmetic.
    ├─ 4. MODEL           app/providers — vendor-agnostic adapter.
    │                      Provider+model is pure configuration
    │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
@@ -91,7 +94,7 @@ backend executes rule above.
 | Endpoint (desired)      | Status | Used by            |
 | ----------------------- | ------ | ------------------ |
 | `GET /api/exercises`    | missing (KI-04) → offline mirror | comparison, chat(exercises) |
-| `GET /api/workouts`     | missing (KI-06) → only `GET /workouts/{id}` exists | chat(workouts), Phase 2 |
+| `GET /api/workouts`     | missing (KI-06) → only `GET /workouts/{id}` exists; chat/insights accept client-supplied workouts, or set `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev only) for clearly-flagged preview history | chat(workouts), insights/workouts |
 | `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
 | `GET /api/meals`        | missing (entities `Meal`/`MealFoodItem`/`FoodItem` exist) → client-supplied logs / flagged preview sample until it ships | insights/nutrition |
 | `GET /api/hydration`    | missing (entity `WaterIntake` exists) → client-supplied / flagged preview until it ships | insights/hydration |
@@ -136,5 +139,10 @@ seam to negotiate.
 - Python 3.11, deps in `pyproject.toml` (FastAPI, pydantic v2, httpx,
   PyJWT). No LLM SDK is pinned — providers are thin REST clients.
 - `AUTH_ENFORCE_JWT=false` + `FORMA_DEV_USER_ID` for local-only work.
+- `FORMA_DEV_SAMPLE_WORKOUTS=true` seeds a 3-session preview history
+  (`app/workouts.py`) so workout review and chat's `recent_workouts`
+  scope are demoable before `GET /api/workouts` lands. The data is
+  synthetic and always flagged PREVIEW in `limitations`; never enable it
+  in a deployed environment.
 - The service never writes; it is stateless (conversation memory is a
   Phase-2 item behind `conversation_id`).

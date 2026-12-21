@@ -94,7 +94,7 @@ class WorkoutSummary(BaseModel):
 class Feature(str, Enum):
     CHAT = "chat"
     EXERCISE_COMPARISON = "exercise_comparison"
-    WORKOUT_INSIGHTS = "workout_insights"  # Phase 2
+    WORKOUT_INSIGHTS = "workout_insights"  # Phase 2 slice (deterministic + interpretation)
     NUTRITION_INSIGHTS = "nutrition_insights"  # Phase 1 (deterministic + interpretation)
     HYDRATION_INSIGHTS = "hydration_insights"  # Phase 1 (deterministic + interpretation)
     PROGRESS_INSIGHTS = "progress_insights"  # Phase 2
@@ -276,6 +276,27 @@ class HydrationInsightRequest(BaseModel):
 
 class HydrationInsightResponse(InsightEnvelope):
     feature: Literal["hydration_insights"]
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkoutInsightRequest(BaseModel):
+    """Workout review over the latest sessions in a date window.
+
+    Same data chain as the other insights: backend ``GET /api/workouts``
+    (KI-06, missing) → client-supplied ``workouts`` → dev-only preview
+    sample when ``FORMA_DEV_SAMPLE_WORKOUTS=true``.
+    """
+
+    days: int = Field(default=7, ge=1, le=90)
+    question: str | None = Field(default=None, max_length=1000)
+    workouts: list[WorkoutSummary] | None = Field(
+        default=None,
+        description="Client-supplied workout logs; fetched from the backend when omitted",
+    )
+
+
+class WorkoutInsightResponse(InsightEnvelope):
+    feature: Literal["workout_insights"]
     facts: dict[str, Any] = Field(default_factory=dict)
 
 

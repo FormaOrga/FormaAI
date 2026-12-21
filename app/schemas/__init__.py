@@ -28,6 +28,8 @@ from app.schemas.models import (  # noqa: F401
     UserContext,
     WaterEntry,
     WorkoutExSummary,
+    WorkoutInsightRequest,
+    WorkoutInsightResponse,
     WorkoutSummary,
 )
 
@@ -59,5 +61,7 @@ __all__ = [
     "UserContext",
     "WaterEntry",
     "WorkoutExSummary",
+    "WorkoutInsightRequest",
+    "WorkoutInsightResponse",
     "WorkoutSummary",
 ]

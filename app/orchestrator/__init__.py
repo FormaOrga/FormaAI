@@ -31,6 +31,7 @@ from app.nutrition import (
     sample_meals,
 )
 from app.safety import SafetyCheck, ensure_token_budget, postprocess, scan_user_message
+from app.workouts import workout_review_facts
 from app.schemas import (
     ChatResponse,
     HydrationInsightResponse,
@@ -42,6 +43,8 @@ from app.schemas import (
     NutritionInsightResponse,
     UserContext,
     WaterEntry,
+    WorkoutInsightResponse,
+    WorkoutSummary,
     MealEntry,
 )
 from app.skills import SkillRequest, SkillResult, execute_skill
@@ -525,6 +528,115 @@ class Orchestrator:
             recommendations=_as_str_list(parsed.get("recommendations")),
             limitations=limitations,
             source_record_ids=[e.id for e in entries if e.id],
+            generated_at=_now_iso(),
+            diagnostics=_diagnostics(self, res),
+            facts=facts,
+        )
+
+    # ------------------------------------------------------------------
+    # Workout review (Phase 2 slice — deterministic facts + interpretation)
+    # ------------------------------------------------------------------
+    async def workout_review(
+        self,
+        workouts: list[WorkoutSummary],
+        *,
+        exercises: list[Exercise],
+        days: int,
+        question: str | None,
+        user: UserContext | None,
+        used_preview: bool,
+        context_limitations: list[str] | None = None,
+    ) -> WorkoutInsightResponse:
+        """Review recent logged sessions: totals/trend/muscle emphasis are
+        computed in code (``app.workouts``), the model interprets only."""
+        volumes = {
+            e.id.lower(): {
+                i.muscle: i.percentage_contribution for i in e.muscle_involvements
+            }
+            for e in exercises
+        }
+        facts = workout_review_facts(workouts, volumes)
+
+        limitations: list[str] = list(context_limitations or [])
+        if used_preview and not any("PREVIEW" in n.upper() for n in limitations):
+            limitations.append(
+                "Workout history comes from PREVIEW sample data, not the "
+                "user's real training record; backend GET /api/workouts "
+                "(KI-06) is not shipped yet."
+            )
+        if facts["workout_count"] == 0:
+            msg = (
+                f"No workouts were logged in the last {days} day(s), so "
+                "there is no training data to review yet."
+            )
+            return WorkoutInsightResponse(
+                feature="workout_insights",
+                summary=msg,
+                observations=[],
+                recommendations=[
+                    "Log a workout in the app to get a grounded review."
+                ],
+                limitations=limitations or [msg],
+                generated_at=_now_iso(),
+                facts=facts,
+            )
+        if not any(w.exercises for w in workouts):
+            limitations.append(
+                "Workout rows carried no per-exercise load detail; muscle "
+                "emphasis and per-exercise volume are not available."
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "observations": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["summary"],
+        }
+        prompt = self._insight_prompt(
+            feature="workout review",
+            computed_facts=facts,
+            extra_lines=[
+                f"Window: last {days} day(s).",
+                _goal_line(user),
+                (f"User question: {question}" if question else ""),
+            ],
+            task=(
+                "Interpret these PRE-COMPUTED workout review facts. The "
+                "numbers are authoritative — never recompute them or "
+                "invent sets, reps, loads, consistency, or readiness. "
+                "Summarize training consistency and logged performance, "
+                "and call out notable changes across sessions. Boundaries "
+                "(spec §4): do not infer exact strength, recovery, or "
+                "readiness from incomplete logs; do not encourage "
+                "training through pain; suggestions are optional and the "
+                "user stays in control of their plan."
+            ),
+        )
+        res = await self._call(
+            ProviderRequest(
+                system=SYSTEM_BASE
+                + "\nTask: workout review. Output strict JSON matching "
+                  "the provided schema.",
+                messages=[{"role": "user", "content": prompt}],
+                response_schema=schema,
+            )
+        )
+        ensure_token_budget(res.input_tokens, res.output_tokens)
+        parsed = safe_json_parse(res.text) or {}
+        summary = postprocess(str(parsed.get("summary", "") or "")).answer
+        return WorkoutInsightResponse(
+            feature="workout_insights",
+            summary=summary or (
+                f"Computed workout review facts for the last {days} day(s); "
+                "see `facts`."
+            ),
+            observations=_as_str_list(parsed.get("observations")),
+            recommendations=_as_str_list(parsed.get("recommendations")),
+            limitations=limitations,
+            source_record_ids=[w.id for w in workouts if w.id],
             generated_at=_now_iso(),
             diagnostics=_diagnostics(self, res),
             facts=facts,
