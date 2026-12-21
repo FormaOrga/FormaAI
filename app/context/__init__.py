@@ -326,16 +326,37 @@ def _first_key(d: dict[str, Any], *names: str) -> Any:
     return None
 
 
+def _meal_type_value(raw: Any) -> str | None:
+    """Normalize a meal type enum (numeric or named) to a string label."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return str(raw).lower()
+    if isinstance(raw, int):
+        names = {0: "breakfast", 1: "lunch", 2: "dinner", 3: "snack"}
+        return names.get(raw, f"type {raw}")
+    text = str(raw).strip()
+    if text.isdigit():
+        return _meal_type_value(int(text))
+    return text or None
+
+
 def _parse_meals(raw: Any) -> list[MealEntry]:
     """Map a `GET /meals` body into validated entries (lenient shapes).
 
-    Accepts a bare list or `{"meals": [...]}`. Food items are accepted
-    flattened (per-100 g values on the item) or nested under `food`.
-    Rows that fail validation are skipped with a warning, never fatal.
+    Accepts a bare list or `{"meals": [...]}` and the FormaBackend entity
+    shape (`mealFoodItems[].foodItem` with `calories`/`protein`/
+    `carbohydrates`/`fats` per 100 g) as well as the proposed DTO shape
+    (`items[].food` or flattened `*Per100g` fields). Numeric `MealType`
+    enums and camelCase/snake_case dates are both accepted. Rows that
+    fail validation are skipped with a warning, never fatal.
     """
-    if not isinstance(raw, dict):
+    if isinstance(raw, list):
+        rows: Any = raw
+    elif isinstance(raw, dict):
+        rows = raw.get("meals") or raw.get("items") or raw.get("entries")
+    else:
         return []
-    rows = raw.get("meals") or (raw if isinstance(raw, list) else None)
     if not isinstance(rows, list):
         return []
     out: list[MealEntry] = []
@@ -348,16 +369,31 @@ def _parse_meals(raw: Any) -> list[MealEntry]:
         ):
             if not isinstance(item, dict):
                 continue
-            f = item.get("food") if isinstance(item.get("food"), dict) else {}
+            nested = item.get("food") or item.get("foodItem")
+            f = nested if isinstance(nested, dict) else {}
             merged = {**f, **item}
             items.append(
                 {
                     "name": _first_key(merged, "name") or "",
-                    "quantity_grams": _first_key(merged, "quantity_grams", "quantityGrams"),
-                    "calories_per_100g": _first_key(merged, "calories_per_100g", "caloriesPer100g"),
-                    "protein_per_100g": _first_key(merged, "protein_per_100g", "proteinPer100g"),
-                    "carbs_per_100g": _first_key(merged, "carbs_per_100g", "carbsPer100g"),
-                    "fats_per_100g": _first_key(merged, "fats_per_100g", "fatsPer100g"),
+                    "quantity_grams": _first_key(
+                        merged, "quantity_grams", "quantityGrams", "quantity"
+                    ),
+                    "calories_per_100g": _first_key(
+                        merged, "calories_per_100g", "caloriesPer100g", "calories"
+                    ),
+                    "protein_per_100g": _first_key(
+                        merged, "protein_per_100g", "proteinPer100g", "protein"
+                    ),
+                    "carbs_per_100g": _first_key(
+                        merged,
+                        "carbs_per_100g",
+                        "carbsPer100g",
+                        "carbohydratesPer100g",
+                        "carbohydrates",
+                    ),
+                    "fats_per_100g": _first_key(
+                        merged, "fats_per_100g", "fatsPer100g", "fats", "fat"
+                    ),
                 }
             )
         try:
@@ -365,7 +401,7 @@ def _parse_meals(raw: Any) -> list[MealEntry]:
                 MealEntry(
                     id=str(_first_key(row, "id") or ""),
                     logged_at=str(_first_key(row, "logged_at", "loggedAt") or ""),
-                    type=_first_key(row, "type"),
+                    type=_meal_type_value(_first_key(row, "type")),
                     notes=_first_key(row, "notes"),
                     foods=items,
                 )
@@ -376,9 +412,12 @@ def _parse_meals(raw: Any) -> list[MealEntry]:
 
 
 def _parse_water(raw: Any) -> list[WaterEntry]:
-    if not isinstance(raw, dict):
+    if isinstance(raw, list):
+        rows: Any = raw
+    elif isinstance(raw, dict):
+        rows = raw.get("water") or raw.get("intake") or raw.get("entries") or raw.get("logs")
+    else:
         return []
-    rows = raw.get("water") or raw.get("intake") or (raw if isinstance(raw, list) else None)
     if not isinstance(rows, list):
         return []
     out: list[WaterEntry] = []
@@ -390,7 +429,7 @@ def _parse_water(raw: Any) -> list[WaterEntry]:
                 WaterEntry(
                     id=str(_first_key(row, "id") or ""),
                     logged_at=str(_first_key(row, "logged_at", "loggedAt") or ""),
-                    amount_ml=_first_key(row, "amount_ml", "amountMl"),
+                    amount_ml=_first_key(row, "amount_ml", "amountMl", "amount"),
                 )
             )
         except Exception as exc:  # noqa: BLE001

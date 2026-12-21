@@ -10,6 +10,8 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 > 📄 **Full product & technical spec:** [`docs/spec.md`](docs/spec.md)
 > (phases 0–4, data model, safety & governance, API contract).
 > 🔧 **How this service is built:** [`ARCHITECTURE.md`](ARCHITECTURE.md)
+>
+> 🔌 **Backend integration asks for the .NET side:** [`docs/backend-integration.md`](docs/backend-integration.md)
 
 ## What it does today (Phase 1)
 
@@ -131,6 +133,7 @@ app/
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite
 docs/spec.md      product & technical specification (the working spec)
+docs/backend-integration.md  handoff checklist for the .NET backend
 ```
 
 ## Roadmap (per spec)
