@@ -8,27 +8,31 @@ coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
 ```
 Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/insights/nutrition | /api/ai/insights/hydration
-                       | /api/ai/insights/workouts
+                       | /api/ai/insights/workouts | /api/ai/insights/progress
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
    │                      backend issues (shared secret/issuer/audience);
    │                      identity = `sub` claim. 401 on bad/missing.
    ├─ 2. CONTEXT         app/context — scoped retrieval from FormaBackend:
    │                      catalog (live GET /api/exercises when it ships,
-   │                      else offline mirror), workouts, profile.
+   │                      else offline mirror), workouts, meals, hydration,
+   │                      profile — only the parts the request's scope asks
+   │                      for (data minimization, spec §3).
    │                      Missing endpoints → `limitations` notes, never a
    │                      500. The user's JWT is forwarded so ownership
    │                      checks stay server-side in the .NET API.
-   ├─ 3. PRE-CALC        app/deterministic + app/nutrition + app/workouts
-   │                      — all math in code: muscle splits (primary/
-   │                      secondary by ≥40% share, display-name merging),
-   │                      weighted muscle volume, session totals, nutrition
-   │                      totals (per-100 g scaling, 4/4/9 kcal g⁻¹ energy
-   │                      split, kcal by meal type, delta vs target),
-   │                      hydration totals/averages, workout review
-   │                      (per-session volumes, top exercises, muscle
-   │                      emphasis, latest-vs-earlier trend). The model
-   │                      never does arithmetic.
+   ├─ 3. PRE-CALC        app/deterministic + app/nutrition + app/workouts +
+   │                      app/progress — all math in code: muscle splits
+   │                      (primary/secondary by ≥40% share, display-name
+   │                      merging), weighted muscle volume, session totals,
+   │                      nutrition totals (per-100 g scaling, 4/4/9 kcal
+   │                      g⁻¹ energy split, kcal by meal type, delta vs
+   │                      target), hydration totals/averages, workout
+   │                      review (per-session volumes, top exercises, muscle
+   │                      emphasis, latest-vs-earlier trend), progress
+   │                      trends (change, least-squares slope per week,
+   │                      7-day recent change, min/max per metric). The
+   │                      model never does arithmetic.
    ├─ 4. MODEL           app/providers — vendor-agnostic adapter.
    │                      Provider+model is pure configuration
    │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
@@ -98,6 +102,7 @@ backend executes rule above.
 | `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
 | `GET /api/meals`        | missing (entities `Meal`/`MealFoodItem`/`FoodItem` exist) → client-supplied logs / flagged preview sample until it ships | insights/nutrition |
 | `GET /api/hydration`    | missing (entity `WaterIntake` exists) → client-supplied / flagged preview until it ships | insights/hydration |
+| `GET /api/progress`     | missing (no measurement entity exists yet) → client-supplied entries, or `FORMA_DEV_SAMPLE_PROGRESS=true` (dev only) for clearly-flagged preview measurements | insights/progress |
 | `JwtSettings`           | present — same secret/issuer/audience must be shared via env | auth |
 
 Proposed `GET /api/meals` shape (mirrors the entities; per-100 g food
@@ -109,6 +114,14 @@ values from `FoodItem`):
 that contract, leniently (camelCase or snake_case, nested `food` or
 flattened, bare list or wrapped). `GET /api/hydration` proposes
 `{"water": [{"id", "loggedAt", "amountMl"}]}` (`_parse_water`).
+`GET /api/progress` proposes
+`{"entries": [{"id", "date", "metric": "weight_kg|waist_cm|...", "value"}]}`
+(`_parse_progress`); metric keys are unit-suffixed so series stay
+comparable. `GET /api/workouts` continues from the existing
+`WorkoutListResponse` DTOs (`{workouts: [{id, date, startTime, endTime,
+durationMinutes, notes, totalExercises, totalSets}]}`); per-exercise
+detail (`exercises: [{exerciseId, exerciseName, order, totalVolume,
+bestSet, rpeMax}]`) unlocks muscle emphasis and top-exercise facts.
 
 `POST /api/ai/feedback` — feedback lives in a bounded in-process ring
 buffer (`app/feedback`) with metadata-only logs and a `/health` counter;
@@ -144,5 +157,7 @@ seam to negotiate.
   scope are demoable before `GET /api/workouts` lands. The data is
   synthetic and always flagged PREVIEW in `limitations`; never enable it
   in a deployed environment.
+- `FORMA_DEV_SAMPLE_PROGRESS=true` does the same for progress insights
+  (`app/progress.py`, 4 weeks of synthetic weight/waist readings).
 - The service never writes; it is stateless (conversation memory is a
   Phase-2 item behind `conversation_id`).

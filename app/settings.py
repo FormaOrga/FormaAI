@@ -60,6 +60,9 @@ class FormaBackendSettings(BaseSettings):
     # workout review and chat's workout scope can be shown end-to-end.
     # The data is synthetic — never enable this in a deployed environment.
     dev_sample_workouts: bool = Field(default=False)
+    # Same idea for progress insights (app/progress.py): synthetic body
+    # measurements behind FORMA_DEV_SAMPLE_PROGRESS=true. Dev/demo only.
+    dev_sample_progress: bool = Field(default=False)
 
 
 class AuthSettings(BaseSettings):

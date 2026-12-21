@@ -25,11 +25,12 @@ from app.providers import BaseProvider, ProviderError
 from app.providers.base import ProviderRequest, ProviderResponse
 from app.providers.factory import build_provider
 from app.nutrition import (
+    filter_recent,
+    filter_recent_water,
     hydration_facts,
     nutrition_facts,
-    sample_hydration,
-    sample_meals,
 )
+from app.progress import progress_facts
 from app.safety import SafetyCheck, ensure_token_budget, postprocess, scan_user_message
 from app.workouts import workout_review_facts
 from app.schemas import (
@@ -41,6 +42,8 @@ from app.schemas import (
     InsightEnvelope,
     Diagnostics,
     NutritionInsightResponse,
+    ProgressEntry,
+    ProgressInsightResponse,
     UserContext,
     WaterEntry,
     WorkoutInsightResponse,
@@ -64,6 +67,10 @@ Core rules:
   fainting, injury, or disordered-eating concerns, tell them to stop and
   seek qualified professional help immediately, before any optimization.
 - Distinguish stored facts from estimates and general knowledge.
+- Do not calculate new totals, averages, or percentages from numbers in
+  CONTEXT; use the pre-computed values given there (or say a value is
+  not available). Never present a derived figure the context does not
+  state.
 - Be concise and actionable: answer, then 1 clear next step.
 - If the user asks to change a plan or save a workout, explain that the
   change must be performed and confirmed in the app; you cannot modify data.
@@ -114,6 +121,33 @@ def _format_context(ctx: RetrievedContext) -> str:
             if w.notes:
                 bits.append(f"notes: {w.notes}")
             lines.append("  " + " | ".join(bits))
+    if ctx.meals:
+        recent = filter_recent(7, ctx.meals)
+        if recent:
+            nf = nutrition_facts(recent)
+            line = (
+                "Logged meals, last 7 days (computed in code; authoritative): "
+                f"{nf['meal_count']} meal(s), "
+                f"{nf['total_calories_kcal']} kcal, {nf['protein_g']} g protein, "
+                f"{nf['carbs_g']} g carbs, {nf['fats_g']} g fat"
+            )
+            share = nf["kcal_share_pct"]
+            if share:
+                line += (
+                    f"; energy share: {share['protein']}% protein, "
+                    f"{share['carbs']}% carbs, {share['fats']}% fats"
+                )
+            if nf["top_protein_source"]:
+                line += f"; top protein source: {nf['top_protein_source']}"
+            lines.append(line + ".")
+    if ctx.hydration:
+        recent_w = filter_recent_water(7, ctx.hydration)
+        if recent_w:
+            hf = hydration_facts(recent_w)
+            lines.append(
+                "Water intake, last 7 days (computed in code; authoritative): "
+                f"{hf['total_ml']} ml over {hf['entry_count']} log(s)."
+            )
     if ctx.exercises:
         source = (
             "the live Forma exercise catalogue"
@@ -546,6 +580,7 @@ class Orchestrator:
         user: UserContext | None,
         used_preview: bool,
         context_limitations: list[str] | None = None,
+        workout_id: str | None = None,
     ) -> WorkoutInsightResponse:
         """Review recent logged sessions: totals/trend/muscle emphasis are
         computed in code (``app.workouts``), the model interprets only."""
@@ -565,10 +600,16 @@ class Orchestrator:
                 "(KI-06) is not shipped yet."
             )
         if facts["workout_count"] == 0:
-            msg = (
-                f"No workouts were logged in the last {days} day(s), so "
-                "there is no training data to review yet."
-            )
+            if workout_id:
+                msg = (
+                    f"Workout '{workout_id}' was not found in the available "
+                    "history, so there is no session to review."
+                )
+            else:
+                msg = (
+                    f"No workouts were logged in the last {days} day(s), so "
+                    "there is no training data to review yet."
+                )
             return WorkoutInsightResponse(
                 feature="workout_insights",
                 summary=msg,
@@ -637,6 +678,124 @@ class Orchestrator:
             recommendations=_as_str_list(parsed.get("recommendations")),
             limitations=limitations,
             source_record_ids=[w.id for w in workouts if w.id],
+            generated_at=_now_iso(),
+            diagnostics=_diagnostics(self, res),
+            facts=facts,
+        )
+
+    # ------------------------------------------------------------------
+    # Progress insights (Phase 2 slice — deterministic trends + model)
+    # ------------------------------------------------------------------
+    async def progress(
+        self,
+        entries: list[ProgressEntry],
+        *,
+        days: int,
+        question: str | None,
+        user: UserContext | None,
+        used_preview: bool,
+        context_limitations: list[str] | None = None,
+    ) -> ProgressInsightResponse:
+        """Explain logged measurement trends: all math in ``app/progress``,
+        the model interprets under the spec §8 boundaries."""
+        facts = progress_facts(entries)
+
+        limitations: list[str] = list(context_limitations or [])
+        if used_preview and not any("PREVIEW" in n.upper() for n in limitations):
+            limitations.append(
+                "Progress data comes from PREVIEW sample measurements, not "
+                "the user's real records; the backend has no progress "
+                "endpoint yet."
+            )
+        if facts["dropped_entries"]:
+            limitations.append(
+                f"{facts['dropped_entries']} progress entr"
+                f"{'y was' if facts['dropped_entries'] == 1 else 'ies were'} "
+                "ignored because of an invalid date, metric, or value."
+            )
+        if facts["duplicate_dates"]:
+            limitations.append(
+                f"{facts['duplicate_dates']} duplicate date(s) had more than "
+                "one reading; the later value was used for that date."
+            )
+        single = [
+            name
+            for name, m in facts["metrics"].items()
+            if m["readings"] == 1
+        ]
+        if single:
+            limitations.append(
+                "Only one reading for " + ", ".join(sorted(single)) + "; "
+                "no trend can be computed for it."
+            )
+
+        if facts["metric_count"] == 0:
+            msg = (
+                f"No progress measurements were logged in the last {days} "
+                "day(s), so there is nothing to trend yet."
+            )
+            return ProgressInsightResponse(
+                feature="progress_insights",
+                summary=msg,
+                observations=[],
+                recommendations=[
+                    "Log a measurement in the app to get a grounded trend summary."
+                ],
+                limitations=limitations or [msg],
+                generated_at=_now_iso(),
+                facts=facts,
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "observations": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["summary"],
+        }
+        prompt = self._insight_prompt(
+            feature="progress",
+            computed_facts=facts,
+            extra_lines=[
+                f"Window: last {days} day(s).",
+                _goal_line(user),
+                (f"User question: {question}" if question else ""),
+            ],
+            task=(
+                "Interpret these PRE-COMPUTED progress facts. The numbers "
+                "are authoritative — never recompute them or invent readings. "
+                "Follow spec §8 boundaries: use neutral, health-supportive "
+                "language; distinguish short-term fluctuation (see "
+                "recent_change_7d) from the longer-term trend (trend_per_week "
+                "and change); do not attribute a change to a specific cause "
+                "without evidence; never shame or rank the user's body or "
+                "appearance; do not set or push body-weight targets. Progress "
+                "metrics are optional and never a measure of personal worth."
+            ),
+        )
+        res = await self._call(
+            ProviderRequest(
+                system=SYSTEM_BASE
+                + "\nTask: progress insight. Output strict JSON matching "
+                  "the provided schema.",
+                messages=[{"role": "user", "content": prompt}],
+                response_schema=schema,
+            )
+        )
+        ensure_token_budget(res.input_tokens, res.output_tokens)
+        parsed = safe_json_parse(res.text) or {}
+        summary = postprocess(str(parsed.get("summary", "") or "")).answer
+        return ProgressInsightResponse(
+            feature="progress_insights",
+            summary=summary or (
+                f"Computed progress facts for the last {days} day(s); see `facts`."
+            ),
+            observations=_as_str_list(parsed.get("observations")),
+            recommendations=_as_str_list(parsed.get("recommendations")),
+            limitations=limitations,
+            source_record_ids=[e.id for e in entries if e.id],
             generated_at=_now_iso(),
             diagnostics=_diagnostics(self, res),
             facts=facts,

@@ -104,3 +104,43 @@ def test_exercise_compare_requires_pairs(client):
         json={"exercise_ids": ["seed-barbell-bench-press"]},
     )
     assert r.status_code == 422
+
+
+def test_chat_scope_nutrition_previews_and_flags(client):
+    r = client.post(
+        "/api/ai/chat",
+        json={"message": "How is my nutrition looking?", "scope": {"nutrition": True}},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert any(
+        "meal data" in n.lower() and "preview" in n.lower()
+        for n in body["limitations"]
+    )
+
+
+def test_chat_scope_hydration_previews_and_flags(client):
+    r = client.post(
+        "/api/ai/chat",
+        json={"message": "Am I drinking enough?", "scope": {"hydration": True}},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert any(
+        "hydration data" in n.lower() and "preview" in n.lower()
+        for n in body["limitations"]
+    )
+
+
+def test_format_context_includes_computed_nutrition_and_hydration_facts():
+    from app.context import RetrievedContext
+    from app.nutrition import sample_hydration, sample_meals
+    from app.orchestrator import _format_context
+
+    ctx = RetrievedContext(meals=sample_meals(), hydration=sample_hydration())
+    text = _format_context(ctx)
+    assert "Logged meals, last 7 days" in text
+    assert "Water intake, last 7 days" in text
+    assert "kcal" in text and "ml" in text
+    # Energy split is pre-computed so the model never has to derive it.
+    assert "energy share:" in text and "% protein" in text

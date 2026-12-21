@@ -37,9 +37,24 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   trend; the model interprets only. Uses client-supplied workouts or —
   with `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev/demo only) — clearly-flagged
   preview history until the backend ships `GET /api/workouts`.
+- `POST /api/ai/insights/progress` — body-measurement trend summary
+  (spec §8, Phase 2 slice): code-computed first/latest, change, minimum,
+  maximum, least-squares trend per week and 7-day recent change per
+  metric; the model interprets under neutral-language boundaries (no
+  cause attribution, no body shaming, no weight targets). Client-supplied
+  entries, or — with `FORMA_DEV_SAMPLE_PROGRESS=true` (dev/demo only) —
+  clearly-flagged preview measurements until a backend `GET /api/progress`
+  exists.
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
+
+Chat's `scope` flags select data minimization (spec §3): `recent_workouts`
+and `exercises` load that data into context; `nutrition`/`hydration` add
+code-computed meal/water summaries (preview-labelled until the backend
+endpoints ship), and `user_profile: false` skips the profile lookup.
+`POST /api/ai/insights/workouts` also accepts `workout_id` for a
+single-session review.
 - `POST /api/ai/skills/run` — agentic skill registry (`app/skills`).
   `exercise_comparison` and `nutrition_guidance` are wired to the same
   deterministic math as the endpoints above;
@@ -99,6 +114,7 @@ app/
   deterministic.py  all training math done in code (volumes, muscle splits, goals)
   nutrition.py    all nutrition/hydration math + offline sample data
   workouts.py     workout review math + dev-only preview workout sample
+  progress.py     measurement trend math + dev-only preview sample
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite
@@ -107,9 +123,10 @@ docs/spec.md      product & technical specification (the working spec)
 
 ## Roadmap (per spec)
 
-- **Phase 2** — personalized insights: workout review + trend explanations
-  (endpoint shipped against the planned `GET /workouts` contract; demo it
-  now with `FORMA_DEV_SAMPLE_WORKOUTS=true` until the backend list
-  endpoint lands — KI-06)
+- **Phase 2** — personalized insights: workout review and progress trend
+  explanations (endpoints shipped against the planned `GET /workouts` and
+  `GET /progress` contracts; demo them now with
+  `FORMA_DEV_SAMPLE_WORKOUTS=true` / `FORMA_DEV_SAMPLE_PROGRESS=true`
+  until the backend endpoints land — KI-06)
 - **Phase 3** — InBody report extraction (image → metrics; Gemini vision)
 - **Phase 4** — video form analysis

@@ -23,6 +23,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("AUTH_SECRET", "")
     monkeypatch.setenv("FORMA_API_URL", "http://backend.invalid")
     monkeypatch.setenv("FORMA_DEV_SAMPLE_WORKOUTS", "false")
+    monkeypatch.setenv("FORMA_DEV_SAMPLE_PROGRESS", "false")
     for fn in (
         settings_module.get_settings,
         settings_module.get_forma_settings,

@@ -230,6 +230,66 @@ def test_workout_insight_client_supplied_workouts(client):
     assert not any("PREVIEW" in n.upper() for n in body["limitations"])
 
 
+def test_workout_insight_single_session_by_id(client):
+    # An older session outside the days window is still reachable by id.
+    r = client.post(
+        "/api/ai/insights/workouts",
+        json={
+            "days": 7,
+            "workout_id": "w-old",
+            "workouts": [
+                {
+                    "id": "w-old",
+                    "date": "2025-01-10T18:00:00",
+                    "duration_minutes": 50.0,
+                    "totalSets": 9,
+                    "exercises": [
+                        {
+                            "exercise_id": "seed-barbell-bench-press",
+                            "total_volume": 1000.0,
+                        }
+                    ],
+                },
+                {
+                    "id": "w-new",
+                    "date": f"{date.today().isoformat()}T18:00:00",
+                    "duration_minutes": 55.0,
+                    "totalSets": 10,
+                    "exercises": [
+                        {
+                            "exercise_id": "seed-barbell-bench-press",
+                            "total_volume": 2000.0,
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    facts = body["facts"]
+    assert facts["workout_count"] == 1
+    assert facts["sessions"][0]["id"] == "w-old"
+    assert facts["total_volume_kg"] == 1000.0
+    assert facts["trend"] is None
+    assert body["source_record_ids"] == ["w-old"]
+
+
+def test_workout_insight_unknown_id_is_honest(client):
+    today = date.today().isoformat()
+    r = client.post(
+        "/api/ai/insights/workouts",
+        json={
+            "workout_id": "does-not-exist",
+            "workouts": [{"id": "w1", "date": f"{today}T18:00:00"}],
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["facts"]["workout_count"] == 0
+    assert "not found" in body["summary"].lower()
+
+
 def test_chat_workout_scope_uses_dev_sample(client, monkeypatch):
     _enable_dev_sample(monkeypatch)
     r = client.post(

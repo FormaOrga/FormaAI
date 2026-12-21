@@ -19,7 +19,14 @@ from typing import Any
 
 import httpx
 
-from app.schemas import Exercise, MealEntry, UserContext, WaterEntry, WorkoutSummary
+from app.schemas import (
+    Exercise,
+    MealEntry,
+    ProgressEntry,
+    UserContext,
+    WaterEntry,
+    WorkoutSummary,
+)
 from app.settings import get_forma_settings
 from app.utils.logging import get_logger
 
@@ -54,6 +61,8 @@ class RetrievedContext:
     user: UserContext | None = None
     exercises: list[Exercise] = field(default_factory=list)
     workouts: list[WorkoutSummary] = field(default_factory=list)
+    meals: list[MealEntry] = field(default_factory=list)
+    hydration: list[WaterEntry] = field(default_factory=list)
     # Human-readable notes for missing/incomplete data, fed to the model
     # and surfaced to the user.
     limitations: list[str] = field(default_factory=list)
@@ -64,6 +73,10 @@ class RetrievedContext:
     # True when workouts came from the dev-only synthetic sample
     # (FORMA_DEV_SAMPLE_WORKOUTS=true), never from the backend.
     workouts_is_preview: bool = False
+    # True when meals/hydration came from the offline preview sample
+    # (no backend endpoint yet) rather than the user's logged records.
+    nutrition_is_preview: bool = False
+    hydration_is_preview: bool = False
     # The exercise ids the caller asked about (for features like compare).
     requested_ids: list[str] = field(default_factory=list)
 
@@ -108,6 +121,9 @@ class FormaClient:
         recent_workouts: bool = False,
         exercises: bool = True,
         exercise_ids: list[str] | None = None,
+        meals: bool = False,
+        hydration: bool = False,
+        user_profile: bool = True,
     ) -> RetrievedContext:
         ctx = RetrievedContext()
         if exercise_ids:
@@ -170,11 +186,52 @@ class FormaClient:
                         "yet; no performance facts are included."
                     )
 
-            # 3. User context: no GET /users/me endpoint exists today, so
+            # 3. Meals / hydration (no controllers in the backend yet).
+            # Requested only when the caller's scope asks for them
+            # (ContextScope.nutrition / .hydration) or an insight endpoint
+            # needs the data; fall back to the flagged preview sample.
+            if meals:
+                parsed = (
+                    _parse_meals(await self._get(client, "/api/meals", token))
+                    if token
+                    else []
+                )
+                if parsed:
+                    ctx.meals = parsed
+                else:
+                    from app.nutrition import sample_meals
+
+                    ctx.meals = sample_meals()
+                    ctx.nutrition_is_preview = True
+                    ctx.limitations.append(
+                        "Meal data comes from PREVIEW sample data, not the "
+                        "user's real logs; the backend has no meal endpoint "
+                        "yet."
+                    )
+            if hydration:
+                parsed_w = (
+                    _parse_water(await self._get(client, "/api/hydration", token))
+                    if token
+                    else []
+                )
+                if parsed_w:
+                    ctx.hydration = parsed_w
+                else:
+                    from app.nutrition import sample_hydration
+
+                    ctx.hydration = sample_hydration()
+                    ctx.hydration_is_preview = True
+                    ctx.limitations.append(
+                        "Hydration data comes from PREVIEW sample data, not "
+                        "the user's real logs; the backend has no hydration "
+                        "endpoint yet."
+                    )
+
+            # 4. User context: no GET /users/me endpoint exists today, so
             # the user's goal/equipment are only known if the caller
             # supplies them (future) or the client includes them. Keep the
             # hook here for when the backend ships a profile read.
-            if token:
+            if token and user_profile:
                 u = await self._get(client, "/api/users/me", token)
                 if u and isinstance(u, dict):
                     ctx.user = self._map_user(u)
@@ -203,6 +260,30 @@ class FormaClient:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             raw = await self._get(client, "/api/hydration", token)
         return _parse_water(raw)
+
+    async def fetch_progress(self, token: str | None) -> list[ProgressEntry]:
+        """GET /api/progress (not shipped; no measurement entity exists
+        in the backend yet). Written to the proposed DTO contract."""
+        if not token:
+            return []
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            raw = await self._get(client, "/api/progress", token)
+        return _parse_progress(raw)
+
+    @staticmethod
+    def _map_user(raw: dict[str, Any]) -> UserContext | None:
+        try:
+            goal_raw = raw.get("goal")
+            return UserContext(
+                id=str(raw.get("userId") or raw.get("id") or ""),
+                goal=int(goal_raw) if goal_raw is not None else 0,
+                goal_name=raw.get("goalName"),
+                training_since=raw.get("trainingSince"),
+                equipment=list(raw.get("equipment") or []),
+            )
+        except (TypeError, ValueError) as exc:
+            logger.warning("could not map user profile: %s", exc)
+            return None
 
 
 def _first_key(d: dict[str, Any], *names: str) -> Any:
@@ -284,17 +365,39 @@ def _parse_water(raw: Any) -> list[WaterEntry]:
     return out
 
 
-    @staticmethod
-    def _map_user(raw: dict[str, Any]) -> UserContext | None:
+def _parse_progress(raw: Any) -> list[ProgressEntry]:
+    """Map a `GET /progress` body into measurement entries.
+
+    Accepts a bare list or ``{"entries"|"measurements"|"progress": [...]}``.
+    Rows need ``date``, ``metric`` and numeric ``value`` (camelCase or
+    snake_case); bad rows are skipped, never fatal.
+    """
+    if isinstance(raw, list):
+        rows: Any = raw
+    elif isinstance(raw, dict):
+        rows = (
+            raw.get("entries")
+            or raw.get("measurements")
+            or raw.get("progress")
+            or []
+        )
+    else:
+        return []
+    if not isinstance(rows, list):
+        return []
+    out: list[ProgressEntry] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
         try:
-            goal_raw = raw.get("goal")
-            return UserContext(
-                id=str(raw.get("userId") or raw.get("id") or ""),
-                goal=int(goal_raw) if goal_raw is not None else 0,
-                goal_name=raw.get("goalName"),
-                training_since=raw.get("trainingSince"),
-                equipment=list(raw.get("equipment") or []),
+            out.append(
+                ProgressEntry(
+                    id=str(_first_key(row, "id") or ""),
+                    date=str(_first_key(row, "date", "recorded_at", "recordedAt") or ""),
+                    metric=str(_first_key(row, "metric", "name", "type") or ""),
+                    value=_first_key(row, "value", "amount"),
+                )
             )
-        except (TypeError, ValueError) as exc:
-            logger.warning("could not map user profile: %s", exc)
-            return None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("skipping invalid progress row %r: %s", row.get("id"), exc)
+    return out

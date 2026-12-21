@@ -7,6 +7,7 @@ Endpoints:
   POST /api/ai/insights/nutrition deterministic meal summary + interpretation
   POST /api/ai/insights/hydration deterministic water summary + interpretation
   POST /api/ai/insights/workouts  deterministic workout review + interpretation
+  POST /api/ai/insights/progress  deterministic measurement trends + interpretation
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   POST /api/ai/skills/run         invoke a registered agentic skill by name
 
@@ -25,6 +26,7 @@ from app.context import FormaClient
 from app.feedback import sink as feedback_sink
 from app.nutrition import filter_recent, filter_recent_water
 from app.orchestrator import Orchestrator
+from app.progress import filter_recent_progress, sample_progress
 from app.providers import ProviderError
 from app.providers.factory import build_provider
 from app.schemas import (
@@ -38,6 +40,8 @@ from app.schemas import (
     HydrationInsightResponse,
     NutritionInsightRequest,
     NutritionInsightResponse,
+    ProgressInsightRequest,
+    ProgressInsightResponse,
     SkillInvocationRequest,
     SkillInvocationResponse,
     WaterEntry,
@@ -45,6 +49,7 @@ from app.schemas import (
     WorkoutInsightRequest,
     WorkoutInsightResponse,
 )
+from app.settings import get_forma_settings
 from app.skills import SkillRequest, execute_skill
 from app.workouts import filter_recent_workouts
 
@@ -67,9 +72,6 @@ async def health() -> dict:
     }
 
 
-
-
-
 @router.post("/api/ai/chat", response_model=ChatResponse)
 async def chat(
     body: ChatRequest,
@@ -81,6 +83,9 @@ async def chat(
         token=identity.token if identity else None,
         recent_workouts=body.scope.recent_workouts,
         exercises=body.scope.exercises,
+        meals=body.scope.nutrition,
+        hydration=body.scope.hydration,
+        user_profile=body.scope.user_profile,
     )
     if identity is None:
         ctx.limitations.append(
@@ -222,7 +227,11 @@ async def workout_insight(
         )
         workouts = ctx.workouts
         used_preview = ctx.workouts_is_preview
-    workouts = filter_recent_workouts(body.days, workouts)
+    if body.workout_id:
+        wanted = body.workout_id.strip().lower()
+        workouts = [w for w in workouts if w.id.lower() == wanted]
+    else:
+        workouts = filter_recent_workouts(body.days, workouts)
     return await orchestrator.workout_review(
         workouts,
         exercises=ctx.exercises,
@@ -230,6 +239,44 @@ async def workout_insight(
         question=body.question,
         user=ctx.user,
         used_preview=used_preview and bool(workouts),
+        context_limitations=ctx.limitations,
+        workout_id=body.workout_id,
+    )
+
+
+@router.post("/api/ai/insights/progress", response_model=ProgressInsightResponse)
+async def progress_insight(
+    body: ProgressInsightRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> ProgressInsightResponse:
+    """Measurement trends (Phase 2 slice, spec §8).
+
+    Facts (first/latest, change, least-squares trend per week, 7-day
+    recent change, min/max) are computed in code; the model interprets
+    under the §8 boundaries. Data: backend GET /api/progress (not
+    shipped) → client-supplied ``entries`` → dev-only preview sample when
+    FORMA_DEV_SAMPLE_PROGRESS=true (always flagged).
+    """
+    token = identity.token if identity else None
+    client = FormaClient()
+    if body.entries is not None:
+        entries = list(body.entries)
+        used_preview = False
+    else:
+        entries = await client.fetch_progress(token)
+        used_preview = False
+        if not entries and get_forma_settings().dev_sample_progress:
+            entries = sample_progress()
+            used_preview = True
+    entries = filter_recent_progress(body.days, entries)
+    ctx = await client.gather(token=token, exercises=False)
+    return await orchestrator.progress(
+        entries,
+        days=body.days,
+        question=body.question,
+        user=ctx.user,
+        used_preview=used_preview and bool(entries),
         context_limitations=ctx.limitations,
     )
 

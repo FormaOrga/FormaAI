@@ -97,7 +97,7 @@ class Feature(str, Enum):
     WORKOUT_INSIGHTS = "workout_insights"  # Phase 2 slice (deterministic + interpretation)
     NUTRITION_INSIGHTS = "nutrition_insights"  # Phase 1 (deterministic + interpretation)
     HYDRATION_INSIGHTS = "hydration_insights"  # Phase 1 (deterministic + interpretation)
-    PROGRESS_INSIGHTS = "progress_insights"  # Phase 2
+    PROGRESS_INSIGHTS = "progress_insights"  # Phase 2 slice (deterministic + interpretation)
 
 
 class ContextScope(BaseModel):
@@ -293,10 +293,43 @@ class WorkoutInsightRequest(BaseModel):
         default=None,
         description="Client-supplied workout logs; fetched from the backend when omitted",
     )
+    workout_id: str | None = Field(
+        default=None,
+        description="Focus the review on one session id (ignores the days window)",
+    )
 
 
 class WorkoutInsightResponse(InsightEnvelope):
     feature: Literal["workout_insights"]
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProgressEntry(BaseModel):
+    """One dated body measurement (planned backend GET /api/progress row).
+
+    ``metric`` is a unit-suffixed key such as ``weight_kg`` or
+    ``waist_cm`` so series stay comparable.
+    """
+
+    model_config = _backend_config
+
+    id: str = ""
+    date: str
+    metric: str = Field(..., min_length=1)
+    value: float
+
+
+class ProgressInsightRequest(BaseModel):
+    days: int = Field(default=30, ge=1, le=366)
+    question: str | None = Field(default=None, max_length=1000)
+    entries: list[ProgressEntry] | None = Field(
+        default=None,
+        description="Client-supplied measurements; fetched from the backend when omitted",
+    )
+
+
+class ProgressInsightResponse(InsightEnvelope):
+    feature: Literal["progress_insights"]
     facts: dict[str, Any] = Field(default_factory=dict)
 
 
