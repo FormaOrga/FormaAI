@@ -54,6 +54,14 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   explicit educational-only disclaimer plus clinician/pharmacist referral
   for interactions, conditions, pregnancy, and medications). Nothing is
   stored; there is no backend supplement entity yet.
+- `POST /api/ai/training/plan-suggestion` — typed, user-confirmed
+  training-plan proposal (Phase 2, spec §4/§14): deterministic rules in
+  `app/plans.py` draft optional changes (consistency, conservative
+  progression, recovery caution, muscle balance) each with `rationale`
+  and `grounded_on` provenance. `proposal.applied` is always `false` and
+  nothing is persisted — the app must collect user confirmation and the
+  backend owns any write. Uses client-supplied workouts, or dev-only
+  `FORMA_DEV_SAMPLE_WORKOUTS=true` preview history (always flagged).
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
@@ -70,11 +78,10 @@ no conversation; client-sent `system` turns are ignored.
 `POST /api/ai/insights/workouts` also accepts `workout_id` for a
 single-session review.
 - `POST /api/ai/skills/run` — agentic skill registry (`app/skills`).
-  `exercise_comparison` and `nutrition_guidance` are wired to the same
-  deterministic math as the endpoints above;
-  `training_plan_suggestion` is an explicit `status="placeholder"` stub
-  that reports the data it is waiting on (`wired: false`), so nothing
-  pretends to work before it does.
+  All registered skills are wired: `exercise_comparison`,
+  `nutrition_guidance`, and `training_plan_suggestion` (same deterministic
+  proposal builder as the plan-suggestion endpoint; never applies or
+  persists a change).
 
 All endpoints run on the **mock provider** with zero API keys, so the
 service is fully testable offline.
@@ -124,11 +131,12 @@ app/
   orchestrator/   feature pipeline: prompt build → model → validate → safety
   providers/      provider adapters (gemini / openai-compatible / mock)
   schemas/        request/response contracts + backend payload models
-  skills/         agentic skill registry (wired + explicit placeholder skills)
+  skills/         agentic skill registry (all wired, no placeholders)
   deterministic.py  all training math done in code (volumes, muscle splits, goals)
   nutrition.py    all nutrition/hydration math + offline sample data
   workouts.py     workout review math + dev-only preview workout sample
   progress.py     measurement trend math + dev-only preview sample
+  plans.py        typed, user-confirmed training-plan proposal rules
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite
@@ -138,10 +146,12 @@ docs/backend-integration.md  handoff checklist for the .NET backend
 
 ## Roadmap (per spec)
 
-- **Phase 2** — personalized insights: workout review and progress trend
-  explanations (endpoints shipped against the planned `GET /workouts` and
+- **Phase 2** — personalized insights + user-confirmed suggestions:
+  workout review, progress trends, and typed training-plan proposals
+  (endpoints shipped against the planned `GET /workouts` and
   `GET /progress` contracts; demo them now with
   `FORMA_DEV_SAMPLE_WORKOUTS=true` / `FORMA_DEV_SAMPLE_PROGRESS=true`
-  until the backend endpoints land — KI-06)
+  until the backend endpoints land — KI-06). Proposals are never applied
+  by the AI service; plan execution awaits a backend write endpoint.
 - **Phase 3** — InBody report extraction (image → metrics; Gemini vision)
 - **Phase 4** — video form analysis

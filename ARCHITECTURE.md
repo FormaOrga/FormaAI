@@ -9,6 +9,7 @@ coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
 Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/insights/nutrition | /api/ai/insights/hydration
                        | /api/ai/insights/workouts | /api/ai/insights/progress
+                       | /api/ai/training/plan-suggestion
                        | /api/ai/supplements/info
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
@@ -76,14 +77,16 @@ Domain capabilities are registered as named **skills** behind
 agentic behaviour is added without a new HTTP endpoint per capability:
 
 - **Wired skills** compute from structured payload in code. Today
-  `exercise_comparison` is wired to the same `primary_secondary` math as
-  the comparison endpoint, and `nutrition_guidance` to the
-  `app/nutrition` meal/hydration math used by the insight endpoints; the
-  LLM only adds qualitative notes in the orchestrator, never the numbers.
-- **Placeholder skills** (today: `training_plan_suggestion`) return
-  `status="placeholder"` + `wired: False` and list in `data.needs` what
-  they are waiting on (the backend workout list, progression
-  heuristics). They never fabricate an output to look finished.
+  `exercise_comparison` uses the same `primary_secondary` math as the
+  comparison endpoint, `nutrition_guidance` uses the `app/nutrition`
+  meal/hydration math, and `training_plan_suggestion` uses
+  `app/plans.build_plan_proposal` to draft a typed
+  `TrainingPlanProposal` (per-change `rationale` + `grounded_on`,
+  `applied: false`). The LLM only adds qualitative notes in the
+  orchestrator, never the numbers; the plan proposal endpoint is fully
+  deterministic and makes no model call.
+- There are no placeholder skills left. `POST /api/ai/skills/run` returns
+  `invalid_request` with the required payload key when inputs are missing.
 - `nutrition_guidance` is wired (Phase 1): it computes the same
   deterministic meal/hydration totals as the insight endpoints from
   logs supplied in the payload, and adds target deltas when a target is
@@ -91,8 +94,8 @@ agentic behaviour is added without a new HTTP endpoint per capability:
   contract table) — the skill itself does not block on it.
 
 The skills layer never persists anything. It is the seam where proposed
-actions become typed results, still under the propose → user approves →
-backend executes rule above.
+actions become typed results, under the propose → user approves → backend
+executes rule below.
 
 Supplement information (`POST /api/ai/supplements/info`, spec §9) is an
 education-only path with no user records: names are user-stated labels,
@@ -135,16 +138,28 @@ buffer (`app/feedback`) with metadata-only logs and a `/health` counter;
 the first Phase 2 step is routing it to a backend endpoint or eval
 dataset (spec §21).
 
-## Future direction: agentic actions (not built)
+## Agentic actions: propose → confirm → backend executes
 
 The platform is agentic in the sense that the AI *proposes structured
 actions* — plan adjustments, profile updates, nutrition targets — shaped
 as typed JSON with a `rationale` and `grounded_on` provenance per field.
 The **user approves** in the app; the **backend executes the write** and
 owns the business rules/ownership checks. The AI service never persists
-user data. When a new action type is needed, add a response schema here
-and a corresponding ingest endpoint on the backend — the contract is the
-seam to negotiate.
+user data.
+
+First concrete action type shipped: **`TrainingPlanProposal`**
+(`POST /api/ai/training/plan-suggestion` and the
+`training_plan_suggestion` skill, `app/plans.py`). It is deterministic
+(no model call), conservative (no exact loads/percentages or exercise
+replacements), always `applied: false`, and every change is optional and
+`requires_user_confirmation: true`. Suggested change areas: consistency,
+progression, recovery (RPE caution), muscle balance (only when catalogue
+attribution covers ≥60% of logged volume).
+
+Still open for other action types: profile updates, nutrition targets,
+and a backend **apply/confirm** endpoint that accepts only user-selected
+changes after approval. Add a response schema here and negotiate the
+ingest contract with FormaBackend — the contract is the seam.
 
 ## Cost & observability
 

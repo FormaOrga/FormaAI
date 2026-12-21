@@ -99,6 +99,7 @@ class Feature(str, Enum):
     HYDRATION_INSIGHTS = "hydration_insights"  # Phase 1 (deterministic + interpretation)
     PROGRESS_INSIGHTS = "progress_insights"  # Phase 2 slice (deterministic + interpretation)
     SUPPLEMENT_INFORMATION = "supplement_information"  # spec §9 (general info only)
+    TRAINING_PLAN_SUGGESTION = "training_plan_suggestion"  # Phase 2 user-confirmed proposal
 
 
 class ContextScope(BaseModel):
@@ -343,6 +344,49 @@ class ProgressInsightRequest(BaseModel):
 class ProgressInsightResponse(InsightEnvelope):
     feature: Literal["progress_insights"]
     facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProposedChange(BaseModel):
+    """One optional plan adjustment proposed to the user.
+
+    Nothing here is persisted or executed by the AI service: the app must
+    show the change, collect confirmation, and only then call the backend
+    (spec §4, §14 — AI never silently rewrites a plan).
+    """
+
+    area: str = Field(..., description="consistency | progression | recovery | muscle_balance | ...")
+    current: str
+    proposed: str
+    rationale: str
+    grounded_on: list[str] = Field(
+        default_factory=list,
+        description="Computed fact keys / record ids supporting this change",
+    )
+    requires_user_confirmation: bool = True
+
+
+class TrainingPlanProposal(BaseModel):
+    proposal_type: Literal["training_plan_adjustment"] = "training_plan_adjustment"
+    summary: str
+    applied: bool = False
+    requires_user_confirmation: bool = True
+    changes: list[ProposedChange] = Field(default_factory=list)
+    facts: dict[str, Any] = Field(default_factory=dict)
+    limitations: list[str] = Field(default_factory=list)
+    source_record_ids: list[str] = Field(default_factory=list)
+
+
+class TrainingPlanSuggestionRequest(BaseModel):
+    days: int = Field(default=28, ge=7, le=180)
+    workouts: list[WorkoutSummary] | None = Field(
+        default=None,
+        description="Client-supplied workout logs; fetched from the backend when omitted",
+    )
+
+
+class TrainingPlanSuggestionResponse(InsightEnvelope):
+    feature: Literal["training_plan_suggestion"]
+    proposal: TrainingPlanProposal
 
 
 _SupplementName = Annotated[

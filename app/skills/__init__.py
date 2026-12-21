@@ -7,11 +7,15 @@ seam where agentic features are added incrementally:
 
 - **wired skills** compute from structured context in code and may be
   followed by a model explanation in the orchestrator (the model never
-  invents the numbers);
-- **placeholder skills** (today: ``training_plan_suggestion``) return
-  ``status="placeholder"`` / ``wired: False`` plus the exact
-  data/heuristics they are waiting on, so unfinished work stays visible
-  instead of silently faking an answer.
+  invents the numbers). Every registered skill is wired today:
+  ``exercise_comparison`` (catalogue split), ``nutrition_guidance``
+  (meal/water facts) and ``training_plan_suggestion`` (typed, optional
+  ``TrainingPlanProposal`` with rationale/provenance, never applied).
+
+Skills are deterministic: callers supply the structured data (workouts,
+exercise catalogue, meals) and get typed data back. No skill persists or
+writes anything — proposed actions stay proposals until the user confirms
+in the app and the backend executes them.
 
 The production HTTP path (``/api/ai/chat``, ``/api/ai/exercise-compare``)
 stays as-is; this layer does not bypass it. See ARCHITECTURE.md.
@@ -108,22 +112,122 @@ class ExerciseComparisonSkill(BaseSkill):
 
 
 class TrainingPlanSkill(BaseSkill):
-    """Proposes a plan *adjustment*; the backend still owns the write."""
+    """Draft a typed, user-confirmed training-plan proposal.
+
+    Wired deterministically: takes recent workouts (``payload.workouts``,
+    optional ``payload.exercises`` for catalogue muscle attribution,
+    ``payload.days`` default 28, optional ``payload.goal``) and returns a
+    ``TrainingPlanProposal`` with per-change rationale and provenance.
+    It never applies or persists anything (``applied: False``); the user
+    must confirm in the app and the backend owns any write.
+    """
 
     name = "training_plan_suggestion"
 
     def run(self, request: SkillRequest) -> SkillResult:
+        from app.plans import build_plan_proposal
+        from app.schemas import WorkoutSummary
+        from app.workouts import filter_recent_workouts
+
+        raw_workouts = request.payload.get("workouts")
+        if not isinstance(raw_workouts, list) or not raw_workouts:
+            return SkillResult(
+                skill_name=self.name,
+                status="invalid_request",
+                summary=(
+                    "Provide recent workout logs in payload.workouts to "
+                    "draft a plan suggestion (nothing is applied)."
+                ),
+                data={"wired": True, "required": "payload.workouts"},
+            )
+
+        workouts: list[WorkoutSummary] = []
+        for row in raw_workouts:
+            if not isinstance(row, dict):
+                continue
+            try:
+                workouts.append(WorkoutSummary.model_validate(row))
+            except Exception:  # noqa: BLE001 - skip malformed rows
+                continue
+        if not workouts:
+            return SkillResult(
+                skill_name=self.name,
+                status="invalid_request",
+                summary="payload.workouts contained no valid workout rows.",
+                data={"wired": True, "required": "valid payload.workouts rows"},
+            )
+
+        days_raw = request.payload.get("days", 28)
+        if (
+            not isinstance(days_raw, int)
+            or isinstance(days_raw, bool)
+            or days_raw < 1
+            or days_raw > 365
+        ):
+            return SkillResult(
+                skill_name=self.name,
+                status="invalid_request",
+                summary="payload.days must be an integer between 1 and 365.",
+                data={"wired": True},
+            )
+        days = int(days_raw)
+
+        # Optional catalogue rows for muscle attribution (same shape as
+        # ExerciseComparisonSkill accepts).
+        volumes: dict[str, dict[int, float]] = {}
+        exercises_raw = request.payload.get("exercises") or []
+        if isinstance(exercises_raw, list):
+            for exercise in exercises_raw:
+                if not isinstance(exercise, dict):
+                    continue
+                ex_id = str(exercise.get("id") or "").strip().lower()
+                involvements = exercise.get("muscle_involvements") or exercise.get(
+                    "muscleInvolvements"
+                ) or []
+                if not ex_id or not isinstance(involvements, list):
+                    continue
+                mapping: dict[int, float] = {}
+                for item in involvements:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        muscle = int(item.get("muscle", item.get("Muscle")))
+                        share = float(
+                            item.get(
+                                "percentage_contribution",
+                                item.get("percentageContribution"),
+                            )
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    mapping[muscle] = share
+                if mapping:
+                    volumes[ex_id] = mapping
+
+        goal = request.payload.get("goal", request.context.get("goal"))
+        if not isinstance(goal, int) or isinstance(goal, bool):
+            goal = None
+        extra_limitations = [
+            str(n) for n in (request.payload.get("limitations") or []) if n
+        ]
+        proposal = build_plan_proposal(
+            filter_recent_workouts(days, workouts),
+            days=days,
+            goal=goal,
+            exercise_muscle_volumes=volumes,
+            used_preview=bool(request.payload.get("preview")),
+            extra_limitations=extra_limitations,
+        )
         return SkillResult(
             skill_name=self.name,
-            status="placeholder",
-            summary=(
-                "Not wired yet: needs recent workout history (GET /workouts) "
-                "and agreed progression heuristics before proposing changes."
-            ),
+            status="ok",
+            summary=proposal["summary"],
             data={
-                "proposal": None,
-                "wired": False,
-                "needs": ["GET /api/workouts (KI-06)", "progression heuristics"],
+                "wired": True,
+                "proposal": proposal,
+                "requires_user_confirmation": proposal[
+                    "requires_user_confirmation"
+                ],
             },
         )
 

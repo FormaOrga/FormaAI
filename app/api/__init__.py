@@ -8,6 +8,7 @@ Endpoints:
   POST /api/ai/insights/hydration deterministic water summary + interpretation
   POST /api/ai/insights/workouts  deterministic workout review + interpretation
   POST /api/ai/insights/progress  deterministic measurement trends + interpretation
+  POST /api/ai/training/plan-suggestion  typed, user-confirmed plan proposal
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   POST /api/ai/skills/run         invoke a registered agentic skill by name
@@ -20,6 +21,8 @@ forwarded to the backend so ownership rules apply server-side.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, Header, HTTPException
 
 from app.auth import Identity, get_identity
@@ -27,6 +30,7 @@ from app.context import FormaClient
 from app.feedback import sink as feedback_sink
 from app.nutrition import filter_recent, filter_recent_water
 from app.orchestrator import Orchestrator
+from app.plans import build_plan_proposal
 from app.progress import filter_recent_progress, sample_progress
 from app.providers import ProviderError
 from app.providers.factory import build_provider
@@ -47,6 +51,8 @@ from app.schemas import (
     SkillInvocationResponse,
     SupplementInfoRequest,
     SupplementInfoResponse,
+    TrainingPlanSuggestionRequest,
+    TrainingPlanSuggestionResponse,
     WaterEntry,
     UserContext,
     WorkoutInsightRequest,
@@ -286,6 +292,66 @@ async def progress_insight(
     )
 
 
+@router.post(
+    "/api/ai/training/plan-suggestion",
+    response_model=TrainingPlanSuggestionResponse,
+)
+async def training_plan_suggestion(
+    body: TrainingPlanSuggestionRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> TrainingPlanSuggestionResponse:
+    """Draft a typed training-plan adjustment for user confirmation.
+
+    Deterministic (no model call): facts and per-change rationale/provenance
+    come from ``app.plans`` / ``app.workouts``. Nothing is applied or
+    persisted — ``proposal.applied`` is always False and the app must get
+    the user's confirmation before any backend write (which has no endpoint
+    yet). Workout data: backend GET /api/workouts (KI-06, missing) →
+    client-supplied ``workouts`` → dev-only preview sample when
+    FORMA_DEV_SAMPLE_WORKOUTS=true (always flagged).
+    """
+    token = identity.token if identity else None
+    client = FormaClient()
+    if body.workouts is not None:
+        workouts = list(body.workouts)
+        ctx = await client.gather(
+            token=token, exercises=True, recent_workouts=False
+        )
+        used_preview = False
+    else:
+        ctx = await client.gather(
+            token=token, exercises=True, recent_workouts=True
+        )
+        workouts = ctx.workouts
+        used_preview = ctx.workouts_is_preview
+    workouts = filter_recent_workouts(body.days, workouts)
+    volumes = {
+        e.id.lower(): {
+            i.muscle: i.percentage_contribution for i in e.muscle_involvements
+        }
+        for e in ctx.exercises
+    }
+    proposal = build_plan_proposal(
+        workouts,
+        days=body.days,
+        goal=ctx.user.goal if ctx.user else None,
+        exercise_muscle_volumes=volumes,
+        used_preview=used_preview and bool(workouts),
+        extra_limitations=ctx.limitations,
+    )
+    return TrainingPlanSuggestionResponse(
+        feature="training_plan_suggestion",
+        summary=proposal["summary"],
+        observations=[],
+        recommendations=[],
+        limitations=proposal["limitations"],
+        source_record_ids=proposal["source_record_ids"],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        requires_user_confirmation=proposal["requires_user_confirmation"],
+        proposal=proposal,
+    )
+
+
 @router.post("/api/ai/supplements/info", response_model=SupplementInfoResponse)
 async def supplement_info(
     body: SupplementInfoRequest,
@@ -327,9 +393,10 @@ async def run_skill(
 ) -> SkillInvocationResponse:
     """Invoke a registered agentic skill by name.
 
-    Skills compute in code (or report ``status="placeholder"`` with what
-    they still need). No model is called here; qualitative explanation is
-    layered on by the dedicated endpoints in the orchestrator.
+    All registered skills compute deterministically in code (no model is
+    called here); the dedicated insight endpoints layer model
+    interpretation on top where needed. A skill that cannot run reports
+    ``invalid_request`` with the missing payload key in ``data``.
     """
     result = execute_skill(
         SkillRequest(

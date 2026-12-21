@@ -86,8 +86,8 @@ controller action yet (`GET /workouts/{id}` only returns one session).
   `WorkoutExercise.Sets`: `totalVolume = sum(reps × weight)`, `bestSet =
   max(reps × weight)`, `rpeMax = max(RPE)`. Without it, workout review can
   still show session counts/sets/duration.
-- Unblocks: `POST /api/ai/insights/workouts`, chat `scope.recent_workouts`,
-  and later `training_plan_suggestion`.
+- Unblocks: `POST /api/ai/insights/workouts`, `POST /api/ai/training/plan-suggestion`,
+  chat `scope.recent_workouts`, and the `training_plan_suggestion` skill.
 - Dev fallback today: `FORMA_DEV_SAMPLE_WORKOUTS=true` (flagged PREVIEW).
 
 ### P0 — `GET /api/exercises` (exercise comparison, muscle emphasis)

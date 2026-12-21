@@ -6,18 +6,72 @@ from app.orchestrator import run_skill_flow
 from app.skills import SkillRequest, execute_skill
 
 
-def test_placeholder_skills_return_explicit_status():
-    # training_plan_suggestion is still placeholder (needs GET /workouts);
-    # nutrition_guidance was wired in Phase 1 to the deterministic math.
-    for skill_name in ["training_plan_suggestion"]:
-        result = execute_skill(
-            SkillRequest(skill_name=skill_name, payload={"sample": True})
+def test_training_plan_skill_requires_workouts():
+    result = execute_skill(
+        SkillRequest(skill_name="training_plan_suggestion", payload={"goal": 3})
+    )
+    assert result.skill_name == "training_plan_suggestion"
+    assert result.status == "invalid_request"
+    assert result.data["wired"] is True
+    assert result.data["required"] == "payload.workouts"
+
+
+def test_training_plan_skill_drafts_typed_proposal():
+    from datetime import date, timedelta
+
+    def day(offset: int) -> str:
+        return (date.today() - timedelta(days=offset)).isoformat() + "T18:00:00"
+
+    result = execute_skill(
+        SkillRequest(
+            skill_name="training_plan_suggestion",
+            payload={
+                "days": 14,
+                "workouts": [
+                    {
+                        "id": "w1",
+                        "date": day(6),
+                        "total_sets": 9,
+                        "exercises": [
+                            {
+                                "exercise_id": "seed-barbell-bench-press",
+                                "total_volume": 1000.0,
+                                "rpe_max": 8.0,
+                            }
+                        ],
+                    },
+                    {
+                        "id": "w2",
+                        "date": day(1),
+                        "total_sets": 10,
+                        "exercises": [
+                            {
+                                "exercise_id": "seed-barbell-bench-press",
+                                "total_volume": 1100.0,
+                                "rpe_max": 8.5,
+                            }
+                        ],
+                    },
+                ],
+                "exercises": [
+                    {
+                        "id": "seed-barbell-bench-press",
+                        "muscle_involvements": [
+                            {"muscle": 0, "percentage_contribution": 75}
+                        ],
+                    }
+                ],
+            },
         )
-        assert result.skill_name == skill_name
-        assert result.status == "placeholder"
-        assert result.data["wired"] is False
-        # Placeholders say what they are waiting on.
-        assert result.data["needs"]
+    )
+    assert result.status == "ok"
+    assert result.data["wired"] is True
+    assert result.data["requires_user_confirmation"] is True
+    proposal = result.data["proposal"]
+    assert proposal["applied"] is False
+    assert proposal["changes"]
+    assert proposal["source_record_ids"] == ["w1", "w2"]
+    assert any(c["area"] == "muscle_balance" for c in proposal["changes"])
 
 
 def test_nutrition_skill_computes_deterministic_facts():
@@ -128,7 +182,7 @@ def test_unknown_skill_is_handled_cleanly():
 def test_run_skill_flow_matches_registry():
     result = run_skill_flow("training_plan_suggestion", payload={"goal": 3})
     assert result.skill_name == "training_plan_suggestion"
-    assert result.status == "placeholder"
+    assert result.status == "invalid_request"
 
 
 def test_skills_endpoint_invokes_registry(client):
@@ -139,5 +193,5 @@ def test_skills_endpoint_invokes_registry(client):
     assert r.status_code == 200
     body = r.json()
     assert body["skill_name"] == "training_plan_suggestion"
-    assert body["status"] == "placeholder"
-    assert body["data"]["wired"] is False
+    assert body["status"] == "invalid_request"
+    assert body["data"]["wired"] is True
