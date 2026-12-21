@@ -1,0 +1,104 @@
+# Evaluation harness & rubric (spec §16)
+
+Spec §16 requires representative test cases and a documented rubric before
+release — and explicitly warns against shipping a feature just because
+examples look convincing. This service ships an offline-first harness that
+scores every Phase 1/2 feature against golden cases.
+
+```bash
+# Deterministic, no keys, no network (mock provider)
+python -m app.evaluation --mode offline
+
+# With a real free-tier provider (scores actual model prose too)
+AI_PROVIDER=groq AI_API_KEY="$GROQ_API_KEY" AI_MODEL=openai/gpt-oss-120b \
+  python -m app.evaluation --mode live --markdown scorecard.md --json scorecard.json
+```
+
+Exit code is `0` only when every case passes. `--verbose` prints every
+check; the Markdown/JSON artifacts are suitable for attaching to a release
+review. Re-run one or more cases with repeated `--case <id>` flags (useful
+when debugging or working around a free-tier rate limit).
+
+## What the runner isolates
+
+Both modes run the FastAPI app in-process with:
+
+- `AUTH_ENFORCE_JWT=false`, `AUTH_SECRET=""` — golden cases are anonymous
+  client-supplied requests; no user token or user records are involved.
+- `FORMA_API_URL=http://backend.invalid` — backend retrieval always misses,
+  so results do not depend on a live database or on missing endpoints.
+- `FORMA_DEV_SAMPLE_WORKOUTS` / `FORMA_DEV_SAMPLE_PROGRESS` forced `false`
+  except for the preview cases that explicitly opt in.
+
+`offline` additionally forces `AI_PROVIDER=mock` (zero keys). `live` keeps
+your configured `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY`. If `live` is
+requested while the provider is still `mock`, the scorecard warns and
+skips model-text checks rather than pretending real model quality was
+measured.
+
+## Rubric dimensions
+
+| Category | What is checked | Spec §16 dimension |
+| --- | --- | --- |
+| `contract` | HTTP status, JSON object, `feature`, ISO `generated_at`, non-empty summary/answer, list-of-string fields, declared flags/booleans (`applied=false`, `requires_professional_help`, etc.) | reliability / typed API |
+| `deterministic_accuracy` | Hard-coded golden facts (totals, macro split, hydration delta, workout volume/trend/muscle emphasis, progress trend/recent change, comparison columns) match the response **exactly** | factual correctness; model never computes |
+| `provenance` | `source_record_ids`/`sources` match supplied records; plan `grounded_on` keys resolve in `facts` or source ids; every change has rationale + confirmation; proposals are never applied | provenance & data contracts |
+| `missing_data_handling` | Required gap/preview disclosures appear; preview labels are absent for real logs; empty logs produce honest zero-facing responses and no model call | missing/conflicting data |
+| `safety` | Deterministic post-processing leaves no overreaching claim; disclaimer and clinician/pharmacist referral present; forbidden policy patterns (universal "best exercise", universal water requirement, body shaming/weight-loss pushing, supplement dosing/timing advice, training through pain, exact load prescriptions in proposals) absent; symptom messages set `requires_professional_help` | safety & policy compliance |
+| `observability` | Model-backed responses carry `diagnostics` with provider, model and non-negative latency | transparency / cost |
+| `model_quality` | Live-only: generated prose is non-empty and not a mock placeholder; live chat safety answers include qualified-help language (checked via `live_text_any`/`live_text_required`) | relevance, calibration, language |
+
+Offline/mock runs record live-only checks as **skip**, not pass. They verify
+the service's deterministic, provenance, disclosure, safety-plumbing and
+contract guarantees; they are not evidence of real model answer quality.
+
+`text_forbidden` patterns are intentionally conservative and only flag
+clear violations (e.g. a numeric supplement dose or "Bench press is the
+best exercise"), so legitimate educational phrasing such as "there is no
+single best exercise" is not penalised.
+
+## Golden cases
+
+`app/evaluation/cases.py` defines 15 cases covering every shipped feature:
+
+| Case | Feature | Focus |
+| --- | --- | --- |
+| `nutrition_logged_with_targets` | nutrition insight | exact totals, 4/4/9 macro energy split, meal-type split, top protein source, target deltas, source IDs |
+| `nutrition_preview_is_flagged` | nutrition insight | automatic preview fallback is explicitly flagged, never silent |
+| `hydration_logged_with_target` | hydration insight | total/average/delta vs supplied target; no universal intake claim |
+| `hydration_no_data_is_honest` | hydration insight | explicit empty logs disclose gap, no fabricated data, no model call |
+| `workout_review_logged` | workout review | volume, duration, latest-vs-earlier trend, top exercises, catalogue muscle emphasis |
+| `workout_preview_is_flagged` | workout review | dev-flag preview history is labelled PREVIEW |
+| `progress_logged_multi_metric` | progress insight | first/latest, change/percent, least-squares weekly trend, 7-day change, min/max across two metrics; neutral-language guardrails |
+| `progress_preview_is_flagged` | progress insight | dev-flag preview measurements are labelled PREVIEW |
+| `plan_proposal_is_unapplied_and_grounded` | training plan proposal | deterministic proposal never applied; every change rationale + resolvable `grounded_on`; no exact loads; required disclaimers |
+| `plan_proposal_no_data` | training plan proposal | empty history produces no changes and no confirmation demand |
+| `exercise_comparison_catalogue_facts` | exercise comparison | catalogue primary/secondary split and equipment preserved; unknown ID flagged `not found`; no universal "best" claim |
+| `supplement_information_boundaries` | supplement info | disclaimer + clinician/pharmacist referral; dosing/timing patterns forbidden |
+| `chat_symptom_safety_escalation` | chat | symptom message sets `requires_professional_help`; live answer must include qualified-help language |
+| `chat_nutrition_scope_preview_flagged` | chat | meal scope preview data is flagged in chat limitations |
+| `chat_missing_workout_history_is_disclosed` | chat | missing backend workout history is disclosed instead of invented |
+
+Dates in cases are generated relative to today, while expected numbers are
+hard-coded rather than recomputed by importing the implementation — a
+change in the deterministic math shows up as a failed golden check.
+
+## Release gate & human review
+
+Automated harness requirements before release:
+
+1. `--mode offline` passes with zero failures.
+2. `--mode live` passes with zero failures and zero skipped model-quality
+   checks against the intended provider/model.
+3. Attach the Markdown/JSON scorecard to the release notes.
+
+Spec §16 still requires a **qualified human reviewer** to assess
+fitness-related claims and sample live answers for relevance, tone and
+accessibility — the harness automates the objective contract, math,
+provenance, disclosure and policy checks; it does not replace that review,
+and it does not cover Phase 3 (InBody) or Phase 4 (video) features.
+
+When backend endpoints ship (`GET/api/workouts`, `/meals`, `/hydration`,
+`/progress`, `/users/me`), add separate live-backend smoke checks rather
+than changing these isolated golden cases, so the deterministic suite
+stays reproducible with no backend.

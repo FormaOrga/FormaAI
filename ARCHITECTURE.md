@@ -69,6 +69,11 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
 5. **Provider = config.** Any new vendor goes in `app/providers/` as a
    `BaseProvider` subclass + one entry in `factory.py`, nothing else.
 6. **Safety runs always**, even in mock mode.
+7. **Every shipped feature is covered by the spec §16 eval harness**
+   (`app/evaluation`, `python -m app.evaluation`). Add a golden case with
+   hard-coded expected facts when adding/changing a deterministic rule or a
+   new endpoint; run offline before merging and live + human review before
+   release.
 
 ## Agentic skills layer (`app/skills`)
 
@@ -160,6 +165,30 @@ Still open for other action types: profile updates, nutrition targets,
 and a backend **apply/confirm** endpoint that accepts only user-selected
 changes after approval. Add a response schema here and negotiate the
 ingest contract with FormaBackend — the contract is the seam.
+
+## Evaluation harness (spec §16)
+
+`app/evaluation` is an offline-first harness with 15 golden cases covering
+every Phase 1/2 feature (`app/evaluation/cases.py`) and a documented
+rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
+
+- **Offline mode** (`python -m app.evaluation --mode offline`) forces the
+  mock provider, auth off and an unreachable backend; it verifies contract
+  shape, hard-coded deterministic facts, provenance/source IDs, preview
+  and no-data disclosures, safety post-processing/disclaimers/policy
+  patterns, and diagnostics. Live-only model-quality checks are recorded
+  as `skip`, never `pass`.
+- **Live mode** (`--mode live`) keeps the configured provider/model/key,
+  still isolates auth/backend, and additionally requires non-placeholder
+  model prose (and qualified-help language in the chat symptom case).
+- **Scorecard**: JSON/Markdown output with per-case and per-category
+  pass/fail/skip counts, exit code `0` only when every case passes.
+  Spec §16 still requires a qualified human reviewer for fitness claims.
+
+The runner applies/restores environment overrides (including the two
+preview flags for their dedicated cases) and clears settings/provider
+caches around each case, so it can run safely next to the normal pytest
+suite.
 
 ## Cost & observability
 

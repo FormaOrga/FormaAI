@@ -11,6 +11,8 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 > (phases 0–4, data model, safety & governance, API contract).
 > 🔧 **How this service is built:** [`ARCHITECTURE.md`](ARCHITECTURE.md)
 >
+> 🧪 **Evaluation harness & rubric (spec §16):** [`docs/evaluation.md`](docs/evaluation.md)
+>
 > 🔌 **Backend integration asks for the .NET side:** [`docs/backend-integration.md`](docs/backend-integration.md)
 
 ## What it does today (Phase 1)
@@ -65,6 +67,12 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
+- `python -m app.evaluation` — spec §16 evaluation harness: 15 golden
+  cases across every shipped feature scored against a documented rubric
+  (contract, deterministic accuracy, provenance, missing-data honesty,
+  safety, observability, live model quality). Offline mode uses the mock
+  provider and no network; live mode scores the configured real provider.
+  See [`docs/evaluation.md`](docs/evaluation.md).
 
 Chat's `scope` flags select data minimization (spec §3): `recent_workouts`,
 `exercises`, `nutrition`, `hydration` and `progress` load only that data
@@ -120,6 +128,21 @@ The suite is fully offline (mock provider, no network) and covers the
 deterministic muscle/volume and nutrition/hydration math, catalog
 fallback, safety layer, skill registry and the HTTP contract.
 
+Evaluation harness (spec §16 — golden cases + documented rubric):
+
+```bash
+python -m app.evaluation --mode offline                 # no keys/network
+python -m app.evaluation --mode offline --markdown scorecard.md
+AI_PROVIDER=groq AI_API_KEY="$GROQ_API_KEY" AI_MODEL=openai/gpt-oss-120b \
+  python -m app.evaluation --mode live --json scorecard.json
+```
+
+Offline mode verifies deterministic math, provenance, preview flags, safety
+plumbing and API contracts (live-only model-quality checks are marked
+skipped, not passed). Live mode scores real model prose and must pass along
+with a qualified human review of fitness claims before release. Full
+rubric and case list: [`docs/evaluation.md`](docs/evaluation.md).
+
 ## Repository layout
 
 ```
@@ -137,10 +160,12 @@ app/
   workouts.py     workout review math + dev-only preview workout sample
   progress.py     measurement trend math + dev-only preview sample
   plans.py        typed, user-confirmed training-plan proposal rules
+  evaluation/     spec §16 golden cases, rubric, runner + CLI scorecard
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
 tests/            offline pytest suite
 docs/spec.md      product & technical specification (the working spec)
+docs/evaluation.md  rubric, golden cases, offline/live usage, release gate
 docs/backend-integration.md  handoff checklist for the .NET backend
 ```
 
