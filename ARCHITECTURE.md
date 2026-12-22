@@ -12,6 +12,7 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/coaching/check-in
                        | /api/ai/training/plan-suggestion
                        | /api/ai/training/plan-confirmation
+                       | /api/ai/inbody/analyze | /api/ai/inbody/confirm | /api/ai/inbody/compare
                        | /api/ai/supplements/info
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
@@ -42,8 +43,9 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    │                      Provider+model is pure configuration
    │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
    │                      mock (offline) · gemini (native REST, free tier,
-   │                      vision for Phase 3) · openai-compatible
-   │                      (groq/cerebras/openrouter/openai).
+   │                      inline image vision for InBody) ·
+   │                      openai-compatible (groq/cerebras/openrouter/openai;
+   │                      vision enabled with AI_VISION=true).
    ├─ 5. VALIDATE        structured-JSON schema on provider output;
    │                      tolerant parser (safe_json_parse) + re-grounding
    │                      of model claims against catalogue facts.
@@ -196,10 +198,60 @@ Still open for other action types: profile updates and nutrition
 targets. The backend apply endpoint and its ingest contract are
 specified in [`docs/backend-integration.md`](docs/backend-integration.md).
 
+## InBody report analyzer prototype (spec §10, Phase 3)
+
+`app/inbody.py` holds the deterministic parts; the vision prompt is in
+`Orchestrator.analyze_inbody`. Flow:
+
+1. **Consent** — `InBodyAnalyzeRequest` rejects the request (422) unless
+   `consent: true` (user confirms the report is theirs and consents to
+   processing).
+2. **Preflight** — base64 JPEG/PNG is decoded in memory, magic bytes and
+   dimensions are verified without external imaging packages, and
+   size/resolution/aspect limits produce deterministic quality issues.
+   Low-quality uploads return `quality_insufficient` with zero fields and
+   no model call. Only a SHA-256 digest is kept for provenance; image
+   bytes are never logged, stored, or echoed back.
+3. **Extraction** — requires a vision-capable provider (`gemini` or
+   OpenAI-compatible with `AI_VISION=true`). The model returns strict JSON
+   candidate rows; the mock provider / no-vision config degrades honestly
+   to `vision_unavailable`. Every row is re-normalized in code:
+   original `label`/`raw_value`/`raw_unit` preserved, safe unit conversion
+   (kg/lb/g, L/mL, % etc.) and plausible ranges checked, segmental fields
+   require a valid region. Low confidence (`<0.75`), unparseable/
+   unsupported-unit values, out-of-range values, and severe quality flags
+   mark the field `uncertain`; unknown or empty rows are ignored, never
+   invented. Field ids (`fld_…`) and draft ids (`inb_…`) are
+   content-addressed.
+4. **Review & correction** — `POST /api/ai/inbody/confirm` is stateless
+   and never calls a model or persists: it verifies draft/field integrity
+   ids, rejects unknown/duplicate/tampered/empty selections (422),
+   re-normalizes user corrections deterministically, requires a valid
+   normalized value for every selected field, and returns only confirmed
+   fields in a backend-ready `execution_payload`
+   (`action: save_inbody_report`, `image_data_included: false`). `saved`
+   is always `false`; the app forwards the payload to FormaBackend only
+   after the user approves the save.
+5. **Comparison** — `POST /api/ai/inbody/compare` is deterministic (no
+   model) over caller/backend-supplied **confirmed** reports. Only
+   `user_confirmed` numeric fields with equivalent normalized units and
+   at least two distinct report dates are compared; unconfirmed,
+   same-date, invalid-date and unit-mismatched rows are listed in
+   `facts.skipped` and disclosed. Responses always state that
+   body-composition devices provide estimates, not diagnoses.
+
+Limitations: no confirmed-report storage/retention/deletion endpoint
+exists in FormaBackend yet, so confirmation returns an unapplied payload
+and comparison trusts caller-supplied confirmed records. Live vision
+extraction accuracy is not covered by offline golden cases (no vision
+provider in mock mode); it needs real report fixtures, a vision provider,
+and qualified human review before release.
+
 ## Evaluation harness (spec §16)
 
-`app/evaluation` is an offline-first harness with 24 golden cases covering
-every Phase 1/2 feature (`app/evaluation/cases.py`) and a documented
+`app/evaluation` is an offline-first harness with 30 golden cases covering
+every Phase 1/2 feature plus Phase 3 deterministic InBody contracts
+(`app/evaluation/cases.py`) and a documented
 rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
 
 - **Offline mode** (`python -m app.evaluation --mode offline`) forces the

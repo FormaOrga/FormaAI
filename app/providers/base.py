@@ -16,11 +16,18 @@ import json
 import time
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+class ImageInput(BaseModel):
+    """Inline image bytes for vision-capable providers (never logged)."""
+
+    mime_type: str
+    data_base64: str
 
 
 class ProviderRequest(BaseModel):
@@ -28,6 +35,8 @@ class ProviderRequest(BaseModel):
     messages: list[dict[str, str]]  # [{"role": "user"|"assistant", "content": ...}]
     # Optional JSON schema the provider should return (structured output).
     response_schema: dict[str, Any] | None = None
+    # Optional inline images attached to the final user turn (vision).
+    images: list[ImageInput] = Field(default_factory=list)
 
 
 class ProviderResponse(BaseModel):
@@ -50,6 +59,7 @@ class BaseProvider(abc.ABC):
     """Interface every provider adapter implements."""
 
     name: str = "base"
+    supports_vision: bool = False
 
     def __init__(self, api_key: str | None, base_url: str | None = None):
         self.api_key = api_key

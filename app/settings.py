@@ -42,6 +42,8 @@ class AIProviderSettings(BaseSettings):
     max_tokens: int = Field(default=1024)
     request_timeout: float = Field(default=30.0)
     max_retries: int = Field(default=2)
+    # Set true when using an OpenAI-compatible vision-capable model.
+    vision: bool = Field(default=False)
 
 
 class FormaBackendSettings(BaseSettings):

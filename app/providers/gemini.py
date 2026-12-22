@@ -32,9 +32,10 @@ DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class GeminiProvider(BaseProvider):
-    """Gemini native API adapter (text + future vision parts)."""
+    """Gemini native API adapter (text + inline image vision parts)."""
 
     name = "gemini"
+    supports_vision = True
 
     def __init__(
         self,
@@ -69,6 +70,16 @@ class GeminiProvider(BaseProvider):
             for m in req.messages
         ]
         # Prepend a real system instruction (Gemini-native field).
+        if req.images and contents:
+            for image in req.images:
+                contents[-1]["parts"].append(
+                    {
+                        "inlineData": {
+                            "mimeType": image.mime_type,
+                            "data": image.data_base64,
+                        }
+                    }
+                )
         if req.system:
             generation_config: dict = {
                 "temperature": temperature,

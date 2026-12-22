@@ -11,6 +11,9 @@ Endpoints:
   POST /api/ai/coaching/check-in  opt-in, evidence-gated cross-domain check-in
   POST /api/ai/training/plan-suggestion  typed, user-confirmed plan proposal
   POST /api/ai/training/plan-confirmation  validate selection -> backend payload (never applies)
+  POST /api/ai/inbody/analyze     Phase 3 prototype: image preflight + vision extraction (never saves)
+  POST /api/ai/inbody/confirm     validate selected/corrected fields -> backend payload (never saves)
+  POST /api/ai/inbody/compare     deterministic comparison of confirmed dated reports
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   GET  /api/ai/feedback/review    redacted aggregate review + eval candidates
@@ -31,6 +34,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from app.auth import Identity, get_identity
 from app.context import FormaClient
 from app.feedback import sink as feedback_sink
+from app.inbody import (
+    InBodyConfirmationError,
+    InBodyImageError,
+    build_report_confirmation,
+    compare_confirmed_reports,
+)
 from app.nutrition import filter_recent, filter_recent_water
 from app.orchestrator import Orchestrator
 from app.plans import (
@@ -53,6 +62,12 @@ from app.schemas import (
     FeedbackReviewResponse,
     HydrationInsightRequest,
     HydrationInsightResponse,
+    InBodyAnalysisResponse,
+    InBodyAnalyzeRequest,
+    InBodyCompareRequest,
+    InBodyComparisonResponse,
+    InBodyConfirmationRequest,
+    InBodyConfirmationResponse,
     NutritionInsightRequest,
     NutritionInsightResponse,
     ProgressInsightRequest,
@@ -89,6 +104,7 @@ async def health() -> dict:
         "provider": provider.name,
         "model": model,
         "provider_healthy": provider.healthy(),
+        "supports_vision": provider.supports_vision,
         "feedback": feedback_sink.stats(),
     }
 
@@ -496,6 +512,94 @@ async def training_plan_confirmation(
         selected_change_ids=confirmation["selected_change_ids"],
         confirmed_changes=confirmation["confirmed_changes"],
         execution_payload=confirmation["execution_payload"],
+    )
+
+
+@router.post("/api/ai/inbody/analyze", response_model=InBodyAnalysisResponse)
+async def inbody_analyze(
+    body: InBodyAnalyzeRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> InBodyAnalysisResponse:
+    """Analyze an uploaded InBody report photo (spec §10, Phase 3 prototype).
+
+    Requires explicit user consent. The image is validated and held only in
+    memory; no bytes are logged, stored, or echoed. If the image fails
+    deterministic quality checks or the configured provider has no vision
+    support, the response honestly reports that and never guesses values.
+    Extracted fields are candidates for user review/correction; nothing is
+    saved by this service.
+    """
+    try:
+        return await orchestrator.analyze_inbody(
+            data_base64=body.image.data_base64,
+            mime_type=body.image.mime_type,
+        )
+    except InBodyImageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/api/ai/inbody/confirm", response_model=InBodyConfirmationResponse)
+async def inbody_confirm(
+    body: InBodyConfirmationRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> InBodyConfirmationResponse:
+    """Validate selected/corrected report fields and return a payload.
+
+    Deterministic and stateless (no model call, no persistence): verifies
+    field/draft integrity ids, re-normalizes corrections safely, rejects
+    unknown/tampered selections, and returns only confirmed fields ready for
+    FormaBackend. ``saved`` is always False; the backend owns storage.
+    """
+    try:
+        confirmation = build_report_confirmation(body)
+    except InBodyConfirmationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - malformed draft payload
+        raise HTTPException(
+            status_code=422, detail=f"Invalid InBody draft: {exc}"
+        ) from exc
+    return InBodyConfirmationResponse(
+        feature="inbody_confirmation",
+        summary=confirmation["summary"],
+        observations=confirmation["observations"],
+        recommendations=confirmation["recommendations"],
+        limitations=confirmation["limitations"],
+        source_record_ids=confirmation["source_record_ids"],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        requires_user_confirmation=False,
+        saved=False,
+        selected_field_ids=confirmation["selected_field_ids"],
+        confirmed_fields=confirmation["confirmed_fields"],
+        execution_payload=confirmation["execution_payload"],
+    )
+
+
+@router.post("/api/ai/inbody/compare", response_model=InBodyComparisonResponse)
+async def inbody_compare(
+    body: InBodyCompareRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> InBodyComparisonResponse:
+    """Compare confirmed dated InBody reports deterministically (no model).
+
+    Only user-confirmed fields with equivalent normalized units and distinct
+    dates are compared; ambiguous/unconfirmed/mismatched rows are skipped
+    and disclosed. Reports are supplied by the caller/backend; nothing is
+    stored or modified.
+    """
+    result = compare_confirmed_reports(body.reports)
+    return InBodyComparisonResponse(
+        feature="inbody_comparison",
+        summary=result["summary"],
+        observations=result["observations"],
+        recommendations=result["recommendations"],
+        limitations=result["limitations"],
+        source_record_ids=result["source_record_ids"],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        requires_user_confirmation=False,
+        facts=result["facts"],
     )
 
 

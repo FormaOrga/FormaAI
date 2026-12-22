@@ -81,6 +81,34 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   applied proposals (409), and returns only the selected changes in a
   `execution_payload` ready for FormaBackend. It never calls a model,
   never applies or stores anything, and always returns `applied: false`.
+- `POST /api/ai/inbody/analyze` — **Phase 3 prototype** (spec §10) for
+  InBody report photos: requires explicit ownership/processing consent,
+  validates JPEG/PNG base64 bytes in memory (magic bytes, dimensions,
+  size), runs deterministic quality preflight (resolution/aspect), and —
+  only with a vision-capable provider (`gemini` by default, or an
+  OpenAI-compatible provider with `AI_VISION=true`) — asks the model to
+  extract candidate fields preserving original label/raw value/raw unit,
+  safe normalized value/unit, confidence and `extracted`/`uncertain`
+  status. Low-confidence, unparseable, implausible, or severely
+  image-degraded values are marked `uncertain`; missing fields are never
+  guessed. With the default mock provider (zero keys) it returns an honest
+  `vision_unavailable` response and extracts nothing. Image bytes are
+  never logged, stored, or echoed; only a SHA-256 digest is returned.
+- `POST /api/ai/inbody/confirm` — stateless confirmation contract: the app
+  sends the reviewed draft, selected field ids and user corrections;
+  content-addressed field/draft ids are verified (unknown/tampered/
+  duplicate/empty selections → 422), corrections are re-normalized and
+  range-checked deterministically, and the response returns only the
+  confirmed fields in a backend-ready `execution_payload`
+  (`action: save_inbody_report`, `image_data_included: false`). `saved` is
+  always `false` — nothing is persisted until FormaBackend owns storage.
+- `POST /api/ai/inbody/compare` — deterministic comparison of **confirmed,
+  dated** report records supplied by the caller/backend: only
+  user-confirmed numeric fields with equivalent normalized units and
+  distinct dates are compared; unconfirmed, same-date, invalid-date and
+  unit-mismatched rows are skipped and disclosed. No model call, no
+  inference from unconfirmed OCR; includes estimate and not-medical-advice
+  limitations.
 - `POST /api/ai/feedback` — records metadata-only user feedback (feature,
   helpfulness, optional `failure_category`; comment text never stored) in a
   bounded in-process store, reflected in `GET /health`.
@@ -88,7 +116,7 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   failure candidates (feature/category counts, case-id and endpoint hints)
   for the Phase 2 feedback → evaluation review loop; no comment text or
   user identifiers.
-- `python -m app.evaluation` — spec §16 evaluation harness: 24 golden
+- `python -m app.evaluation` — spec §16 evaluation harness: 30 golden
   cases across every shipped feature scored against a documented rubric
   (contract, deterministic accuracy, provenance, missing-data honesty,
   safety, observability, live model quality). Offline mode uses the mock
@@ -135,6 +163,10 @@ AI_API_KEY=...            # Gemini needs no billing account
 ```
 
 or `AI_PROVIDER=groq` / `openrouter` for OpenAI-compatible free tiers.
+InBody analysis requires vision: Gemini supports inline images out of the
+box; for an OpenAI-compatible vision model set `AI_VISION=true`. With
+mock (or any non-vision config) `/api/ai/inbody/analyze` returns an honest
+`vision_unavailable` response instead of guessing values.
 Auth note: production mode validates the **same JWT** the .NET backend
 issues (`AUTH_SECRET` / `AUTH_ISSUER` / `AUTH_AUDIENCE` must match your
 backend's `JwtSettings`). Set `AUTH_ENFORCE_JWT=false` for local-only dev.
@@ -184,6 +216,7 @@ app/
   progress.py     measurement trend math + dev-only preview sample
   coaching.py     cross-domain check-in facts, coverage, evidence gating, signals
   plans.py        typed plan proposals, stable change ids, confirmation validation
+  inbody.py       InBody image preflight, extraction normalization, confirmation, comparisons
   evaluation/     spec §16 golden cases, rubric, runner + CLI scorecard
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
@@ -205,5 +238,11 @@ docs/backend-integration.md  handoff checklist for the .NET backend
   by the AI service; the stateless plan-confirmation endpoint validates
   selected change ids and returns a backend-ready payload, while plan
   execution awaits the FormaBackend apply endpoint.
-- **Phase 3** — InBody report extraction (image → metrics; Gemini vision)
+- **Phase 3** — InBody report extraction prototype shipped on the AI side:
+  consent + image preflight, vision extraction (Gemini, or OpenAI-compatible
+  with `AI_VISION=true`) into confidence-tagged candidate fields, stateless
+  confirmation/correction payload for FormaBackend, and deterministic
+  comparison of confirmed dated reports. Still pending: a FormaBackend
+  report entity/ingest endpoint with explicit retention/deletion, and live
+  vision eval cases + qualified human review against real report photos.
 - **Phase 4** — video form analysis

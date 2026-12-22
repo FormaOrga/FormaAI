@@ -53,6 +53,7 @@ def build_provider() -> tuple[BaseProvider, str]:
             base_url=cfg.base_url or DEFAULT_BASE_URLS.get(cfg.provider),
             timeout=cfg.request_timeout,
             max_retries=cfg.max_retries,
+            supports_vision=cfg.vision,
         ),
         model,
     )

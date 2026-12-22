@@ -102,6 +102,9 @@ class Feature(str, Enum):
     SUPPLEMENT_INFORMATION = "supplement_information"  # spec §9 (general info only)
     TRAINING_PLAN_SUGGESTION = "training_plan_suggestion"  # Phase 2 user-confirmed proposal
     TRAINING_PLAN_CONFIRMATION = "training_plan_confirmation"  # stateless confirmation -> backend-ready payload
+    INBODY_ANALYSIS = "inbody_analysis"  # Phase 3 prototype (vision extraction; never saves)
+    INBODY_CONFIRMATION = "inbody_confirmation"  # stateless user-confirmed report payload
+    INBODY_COMPARISON = "inbody_comparison"  # deterministic comparison of confirmed reports
 
 
 class ContextScope(BaseModel):
@@ -476,6 +479,184 @@ class TrainingPlanConfirmationResponse(InsightEnvelope):
     selected_change_ids: list[str] = Field(default_factory=list)
     confirmed_changes: list[ProposedChange] = Field(default_factory=list)
     execution_payload: PlanExecutionPayload
+
+
+# --------------------------------------------------------------------------
+# InBody report analyzer prototype (spec §10, Phase 3)
+# --------------------------------------------------------------------------
+
+INBODY_MIME_TYPES = ("image/jpeg", "image/png")
+
+InBodyFieldName = Literal[
+    "report_date",
+    "device_model",
+    "weight_kg",
+    "total_body_water_l",
+    "protein_kg",
+    "mineral_kg",
+    "body_fat_mass_kg",
+    "skeletal_muscle_mass_kg",
+    "percent_body_fat",
+    "bmi",
+    "segmental_lean_kg",
+    "segmental_fat_kg",
+    "other_printed_metric",
+]
+
+
+class InBodyImageInput(BaseModel):
+    """Uploaded report image as base64 JSON.
+
+    The AI service validates the bytes in memory and never persists or logs
+    them; only a SHA-256 digest is returned for provenance. Only JPEG/PNG
+    are supported by this prototype (spec §10 open question: formats).
+    """
+
+    mime_type: Literal["image/jpeg", "image/png"]
+    data_base64: str = Field(
+        ...,
+        min_length=16,
+        max_length=8_500_000,
+        description="Base64-encoded image bytes (no data: URL prefix)",
+    )
+
+
+class InBodyAnalyzeRequest(BaseModel):
+    image: InBodyImageInput
+    consent: bool = Field(
+        default=False,
+        description=(
+            "User confirms the report belongs to them and consents to "
+            "processing the image"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _require_consent(self) -> "InBodyAnalyzeRequest":
+        if self.consent is not True:
+            raise ValueError(
+                "Explicit user consent is required before processing an "
+                "InBody report image."
+            )
+        return self
+
+
+class InBodyQuality(BaseModel):
+    passed: bool
+    width: int | None = None
+    height: int | None = None
+    image_bytes: int = 0
+    image_sha256: str = ""
+    mime_type: str = ""
+    issues: list[str] = Field(default_factory=list)
+
+
+class InBodyExtractedField(BaseModel):
+    """One candidate field preserved with raw + normalized provenance."""
+
+    field_id: str = Field(
+        default="",
+        description="Stable content-addressed id for draft/confirmation",
+    )
+    field: InBodyFieldName
+    region: str | None = Field(
+        default=None,
+        description="Segmental region if applicable (arm_left, leg_right, ...)",
+    )
+    label: str = Field(..., min_length=1, max_length=120)
+    raw_value: str = Field(..., min_length=1, max_length=120)
+    raw_unit: str = Field(default="", max_length=40)
+    normalized_value: float | str | None = None
+    normalized_unit: str | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    status: Literal["extracted", "uncertain"] = "extracted"
+    notes: list[str] = Field(default_factory=list)
+    user_confirmed: bool = False
+    user_corrected: bool = False
+
+
+class InBodyReportDraft(BaseModel):
+    draft_id: str = ""
+    image_sha256: str
+    image_mime: str
+    quality: InBodyQuality
+    quality_flags: list[str] = Field(default_factory=list)
+    fields: list[InBodyExtractedField] = Field(default_factory=list)
+    extraction_provider: str | None = None
+    extraction_model: str | None = None
+
+
+class InBodyAnalysisResponse(InsightEnvelope):
+    feature: Literal["inbody_analysis"]
+    status: Literal[
+        "ready_for_review",
+        "quality_insufficient",
+        "vision_unavailable",
+        "no_fields_extracted",
+    ]
+    saved: bool = False
+    draft: InBodyReportDraft
+
+
+_InBodyFieldId = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+
+
+class InBodyCorrection(BaseModel):
+    field_id: _InBodyFieldId
+    raw_value: str = Field(..., min_length=1, max_length=120)
+    raw_unit: str = Field(default="", max_length=40)
+
+
+class InBodyConfirmationRequest(BaseModel):
+    """Stateless confirmation of a draft report.
+
+    The client sends the draft it displayed plus the field ids the user
+    confirmed and any corrections. The AI service validates ids/content,
+    re-normalizes corrections deterministically, and returns a backend-ready
+    payload; it never stores anything.
+    """
+
+    draft: InBodyReportDraft
+    selected_field_ids: list[_InBodyFieldId] = Field(
+        ..., min_length=1, max_length=60
+    )
+    corrections: list[InBodyCorrection] = Field(default_factory=list, max_length=60)
+
+
+class InBodyExecutionPayload(BaseModel):
+    action: Literal["save_inbody_report"] = "save_inbody_report"
+    image_sha256: str
+    report_date: str | None = None
+    device_model: str | None = None
+    fields: list[InBodyExtractedField] = Field(default_factory=list)
+    user_confirmed: bool = True
+    image_data_included: bool = False
+
+
+class InBodyConfirmationResponse(InsightEnvelope):
+    feature: Literal["inbody_confirmation"]
+    saved: bool = False
+    selected_field_ids: list[str] = Field(default_factory=list)
+    confirmed_fields: list[InBodyExtractedField] = Field(default_factory=list)
+    execution_payload: InBodyExecutionPayload
+
+
+class ConfirmedInBodyReport(BaseModel):
+    id: str = ""
+    report_date: str = Field(..., min_length=4, max_length=32)
+    device_model: str | None = Field(default=None, max_length=120)
+    fields: list[InBodyExtractedField] = Field(..., min_length=1, max_length=80)
+
+
+class InBodyCompareRequest(BaseModel):
+    reports: list[ConfirmedInBodyReport] = Field(..., min_length=1, max_length=12)
+
+
+class InBodyComparisonResponse(InsightEnvelope):
+    feature: Literal["inbody_comparison"]
+    facts: dict[str, Any] = Field(default_factory=dict)
 
 
 _SupplementName = Annotated[

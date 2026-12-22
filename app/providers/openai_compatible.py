@@ -51,10 +51,12 @@ class OpenAICompatibleProvider(BaseProvider):
         base_url: str | None = None,
         timeout: float = 30.0,
         max_retries: int = 2,
+        supports_vision: bool = False,
     ):
         super().__init__(api_key, base_url or "https://api.openai.com/v1")
         self.timeout = timeout
         self.max_retries = max_retries
+        self.supports_vision = supports_vision
 
     async def complete(
         self,
@@ -64,10 +66,32 @@ class OpenAICompatibleProvider(BaseProvider):
         temperature: float,
     ) -> ProviderResponse:
         url = f"{self.base_url}/chat/completions"
+        messages: list[dict] = [
+            {"role": "system", "content": req.system}
+        ] + [dict(m) for m in req.messages]
+        if req.images:
+            for message in reversed(messages):
+                if message.get("role") != "user":
+                    continue
+                text = str(message.get("content") or "")
+                parts: list[dict] = [{"type": "text", "text": text}]
+                for image in req.images:
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": (
+                                    f"data:{image.mime_type};base64,"
+                                    f"{image.data_base64}"
+                                )
+                            },
+                        }
+                    )
+                message["content"] = parts
+                break
         payload: dict = {
             "model": model,
-            "messages": [{"role": "system", "content": req.system}]
-            + req.messages,
+            "messages": messages,
             "temperature": temperature,
         }
         if req.response_schema is not None:

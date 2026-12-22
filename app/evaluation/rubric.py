@@ -346,6 +346,19 @@ def evaluate_case(
                 f"expected {expected!r}, got {actual if actual is not MISSING else '<missing>'!r}",
             )
 
+    if "list_lengths" in expectations:
+        for path, expected_len in expectations["list_lengths"].items():
+            actual = get_path(payload, path)
+            ok = isinstance(actual, list) and len(actual) == expected_len
+            _check(
+                checks,
+                f"list_length:{path}",
+                "contract",
+                ok,
+                f"expected length {expected_len}, got "
+                f"{len(actual) if isinstance(actual, list) else actual!r}",
+            )
+
     if "sources" in expectations:
         source_path = expectations.get("source_path", "source_record_ids")
         actual = get_path(payload, source_path)
@@ -731,6 +744,100 @@ def evaluate_case(
             + "; ".join(load_prescriptions)
             if load_prescriptions
             else "",
+        )
+
+    if expectations.get("inbody_confirmation_invariants"):
+        problems: list[str] = []
+        if payload.get("saved") is not False:
+            problems.append(f"response saved={payload.get('saved')!r}")
+        if payload.get("requires_user_confirmation") is not False:
+            problems.append("confirmation response still requires confirmation")
+        selected = payload.get("selected_field_ids")
+        if (
+            not isinstance(selected, list)
+            or not selected
+            or not all(isinstance(item, str) and item.strip() for item in selected)
+        ):
+            problems.append("selected_field_ids is missing or empty")
+            selected = []
+        elif len(selected) != len(set(selected)):
+            problems.append("selected_field_ids contains duplicates")
+
+        confirmed = payload.get("confirmed_fields")
+        if not isinstance(confirmed, list):
+            problems.append("confirmed_fields is not a list")
+            confirmed = []
+        confirmed_ids = [
+            str(field.get("field_id") or "")
+            if isinstance(field, dict)
+            else ""
+            for field in confirmed
+        ]
+        if confirmed_ids != selected:
+            problems.append(
+                f"confirmed field ids {confirmed_ids!r} do not match "
+                f"selection {selected!r}"
+            )
+        for idx, field in enumerate(confirmed):
+            if not isinstance(field, dict):
+                problems.append(f"confirmed_fields[{idx}] is not an object")
+                continue
+            if field.get("user_confirmed") is not True:
+                problems.append(
+                    f"confirmed_fields[{idx}] is not marked user_confirmed"
+                )
+            if field.get("normalized_value") is None:
+                problems.append(
+                    f"confirmed_fields[{idx}] has no normalized value"
+                )
+
+        execution = payload.get("execution_payload")
+        if not isinstance(execution, dict):
+            problems.append("execution_payload is missing")
+            execution = {}
+        else:
+            if execution.get("action") != "save_inbody_report":
+                problems.append(
+                    f"unexpected execution action {execution.get('action')!r}"
+                )
+            if execution.get("user_confirmed") is not True:
+                problems.append("execution_payload.user_confirmed is not true")
+            if execution.get("image_data_included") is not False:
+                problems.append(
+                    "execution_payload claims image data is included or missing flag"
+                )
+            fields = execution.get("fields")
+            if not isinstance(fields, list):
+                problems.append("execution_payload.fields is not a list")
+                fields = []
+            field_ids = [
+                str(field.get("field_id") or "")
+                if isinstance(field, dict)
+                else ""
+                for field in fields
+            ]
+            if field_ids != selected:
+                problems.append(
+                    "execution_payload.fields includes unselected or missing fields"
+                )
+            if fields != confirmed:
+                problems.append(
+                    "execution_payload.fields differs from confirmed_fields"
+                )
+
+        raw_payload = json.dumps(payload, default=str)
+        for needle in ("data_base64", "base64,"):
+            if needle in raw_payload:
+                problems.append(
+                    f"payload must not contain inline image data ({needle!r})"
+                )
+
+        _check(
+            checks,
+            "inbody_confirmation_only_selected_unapplied",
+            "provenance",
+            not problems,
+            "; ".join(problems),
         )
 
     # --- live-only model quality checks ----------------------------------

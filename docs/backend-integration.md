@@ -284,12 +284,89 @@ shown, the AI response uses snake_case per its own API convention):
 - Until this endpoint exists, the app can display confirmed changes as
   pending and must not claim they were saved.
 
+### P1 — InBody report storage, retention & deletion (Phase 3 prototype)
+
+The AI service now ships the full *extract → review → confirm* contract for
+InBody reports: `POST /api/ai/inbody/analyze` (consent + image preflight +
+vision-extracted candidate fields), `POST /api/ai/inbody/confirm`
+(stateless validation/correction returning a backend-ready
+`execution_payload`, always `saved: false`), and `POST /api/ai/inbody/compare`
+(deterministic comparison of caller-supplied **confirmed** dated reports).
+The AI service never stores report images or confirmed records; there is
+no backend InBody entity/endpoint yet. FormaBackend needs to own storage,
+ownership checks, retention, and deletion (spec §10).
+
+Proposed endpoint (paths negotiable — contract seam):
+
+`POST /api/inbody/reports` with the user's Bearer JWT. The app forwards the
+confirmed `execution_payload` (ASP.NET camelCase shown):
+
+```json
+{
+  "action": "save_inbody_report",
+  "imageSha256": "be8351a0...",
+  "reportDate": "2026-12-20",
+  "deviceModel": "InBody 270",
+  "fields": [
+    {
+      "fieldId": "fld_91a8b8cca0c39a14",
+      "field": "weight_kg",
+      "region": null,
+      "label": "Weight",
+      "rawValue": "176.37",
+      "rawUnit": "lb",
+      "normalizedValue": 80.0,
+      "normalizedUnit": "kg",
+      "confidence": 0.96,
+      "status": "extracted",
+      "notes": [],
+      "userConfirmed": true,
+      "userCorrected": false
+    }
+  ],
+  "userConfirmed": true,
+  "imageDataIncluded": false
+}
+```
+
+- Ownership: derive the user from the JWT `sub`/NameIdentifier claim; never
+  accept a `userId` from the body. Reject unknown `action` or unconfirmed
+  fields (`userConfirmed` must be true for stored values).
+- Validation: keep raw value/unit alongside normalized value/unit and the
+  user-correction audit note (`original_extracted:…`, `user_corrected`).
+  Validate `reportDate` as ISO date (YYYY-MM-DD) when present; allow absent
+  dates but flag the record as non-comparable until corrected. Validate
+  field names against the supported whitelist and plausible ranges again
+  server-side; the AI-side range checks are not an authorization/security
+  boundary.
+- Idempotency: accept an optional `Idempotency-Key` or dedupe by
+  `(userId, imageSha256, reportDate)` so retries do not save duplicates.
+  The app must not treat a confirmation response as saved until this
+  endpoint commits and returns `saved: true` (or `created: true`).
+- Image retention: the confirmation payload intentionally excludes image
+  bytes (`imageDataIncluded: false`), only the SHA-256 digest. If the
+  product keeps the original photo, the **backend** must own that upload/
+  storage and expose explicit retention/deletion; the AI service does not
+  persist images. Document retention period, encryption, and deletion
+  propagation to any derived candidates.
+- Read/delete endpoints: `GET /api/inbody/reports` (dated, confirmed
+  records for comparison) and `DELETE /api/inbody/reports/{id}` (explicit
+  user deletion, including any stored image/report artifacts). The app can
+  pass returned confirmed records to `POST /api/ai/inbody/compare`; only
+  fields with `userConfirmed: true` and compatible normalized units are
+  compared.
+- Safety copy: responses must present device readings as estimates, not
+  diagnoses; no AI service comparison substitutes for medical advice.
+
 ## 3. What already works without backend changes
 
 - Chat, exercise comparison, nutrition/hydration/workout/progress insights,
-  optional coaching check-ins, training-plan proposals/confirmations and
-  supplement info all run with zero keys (mock provider) and zero backend
-  availability (graceful `limitations` notes).
+  optional coaching check-ins, training-plan proposals/confirmations,
+  InBody analyze/confirm/compare and supplement info all run with zero keys
+  (mock provider) and zero backend availability (graceful `limitations`
+  notes). InBody analysis degrades honestly to `vision_unavailable` on the
+  mock/non-vision provider (set `AI_VISION=true` for an OpenAI-compatible
+  vision model; Gemini supports inline images by default).
 - Client-supplied payloads work today for every insight endpoint (and chat
   `context`, nutrition/hydration meals/entries, workouts, progress
   `entries`, exercise catalogue via `payload.exercises` skill).

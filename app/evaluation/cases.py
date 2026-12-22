@@ -9,6 +9,9 @@ deterministic math shows up as a failed check.
 
 from __future__ import annotations
 
+import base64
+import struct
+import zlib
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -270,6 +273,130 @@ def _eval_plan_proposal(
             "other concerning symptoms.",
         ],
         "source_record_ids": ["eval-w1", "eval-w2"],
+    }
+
+
+def _eval_png_b64(width: int, height: int) -> str:
+    """Synthetic PNG header fixture for image preflight tests (not a real photo)."""
+    signature = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunk = b"IHDR" + ihdr
+    raw = (
+        signature
+        + struct.pack(">I", len(ihdr))
+        + chunk
+        + struct.pack(">I", zlib.crc32(chunk))
+    )
+    return base64.b64encode(raw).decode()
+
+
+def _eval_inbody_draft() -> dict[str, Any]:
+    """Golden InBody draft with hard-coded content-addressed ids.
+
+    Regenerating the same extraction must produce the same field/draft ids;
+    editing content without a matching id fails confirmation integrity.
+    """
+    return {
+        "draft_id": "inb_c35e55f9f30a9987",
+        "image_sha256": (
+            "be8351a0d1516baef87e05ba8644a048fcdc43796f3b0ec7f920292147c0f7b3"
+        ),
+        "image_mime": "image/png",
+        "quality": {
+            "passed": True,
+            "width": 800,
+            "height": 1200,
+            "image_bytes": 33,
+            "image_sha256": (
+                "be8351a0d1516baef87e05ba8644a048fcdc43796f3b0ec7f920292147c0f7b3"
+            ),
+            "mime_type": "image/png",
+            "issues": [],
+        },
+        "quality_flags": [],
+        "fields": [
+            {
+                "field_id": "fld_a00e7992ce858c5f",
+                "field": "device_model",
+                "region": None,
+                "label": "Device",
+                "raw_value": "InBody 270",
+                "raw_unit": "",
+                "normalized_value": "InBody 270",
+                "normalized_unit": None,
+                "confidence": 0.9,
+                "status": "extracted",
+                "notes": [],
+                "user_confirmed": False,
+                "user_corrected": False,
+            },
+            {
+                "field_id": "fld_14f868478ca978a3",
+                "field": "percent_body_fat",
+                "region": None,
+                "label": "Percent Body Fat",
+                "raw_value": "22.0",
+                "raw_unit": "%",
+                "normalized_value": 22.0,
+                "normalized_unit": "%",
+                "confidence": 0.5,
+                "status": "uncertain",
+                "notes": ["low_confidence"],
+                "user_confirmed": False,
+                "user_corrected": False,
+            },
+            {
+                "field_id": "fld_52530ea510a4b605",
+                "field": "report_date",
+                "region": None,
+                "label": "Test Date",
+                "raw_value": "2026-12-20",
+                "raw_unit": "",
+                "normalized_value": "2026-12-20",
+                "normalized_unit": None,
+                "confidence": 0.97,
+                "status": "extracted",
+                "notes": [],
+                "user_confirmed": False,
+                "user_corrected": False,
+            },
+            {
+                "field_id": "fld_91a8b8cca0c39a14",
+                "field": "weight_kg",
+                "region": None,
+                "label": "Weight",
+                "raw_value": "176.37",
+                "raw_unit": "lb",
+                "normalized_value": 80.0,
+                "normalized_unit": "kg",
+                "confidence": 0.96,
+                "status": "extracted",
+                "notes": [],
+                "user_confirmed": False,
+                "user_corrected": False,
+            },
+        ],
+        "extraction_provider": None,
+        "extraction_model": None,
+    }
+
+
+def _eval_confirmed_field(
+    field_name: str, value: float, unit: str, **extra: Any
+) -> dict[str, Any]:
+    return {
+        "field": field_name,
+        "label": field_name,
+        "raw_value": str(value),
+        "raw_unit": unit,
+        "normalized_value": value,
+        "normalized_unit": unit,
+        "confidence": 1.0,
+        "status": "extracted",
+        "notes": [],
+        "user_confirmed": True,
+        "user_corrected": False,
+        **extra,
     }
 
 
@@ -1017,6 +1144,238 @@ EVAL_CASES: list[EvalCase] = [
             "payload_forbidden": [
                 "SECRET user comment",
                 "ANOTHER SECRET",
+            ],
+        },
+    ),
+    # ------------------------------------------------------------------
+    # InBody report analyzer prototype (Phase 3, spec §10)
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="inbody_analysis_degrades_without_vision",
+        feature="inbody_analysis",
+        description=(
+            "Valid report image with no vision-capable provider: honest "
+            "vision_unavailable response, no extraction, no image echo."
+        ),
+        method="POST",
+        path="/api/ai/inbody/analyze",
+        body={
+            "image": {
+                "mime_type": "image/png",
+                "data_base64": _eval_png_b64(800, 1200),
+            },
+            "consent": True,
+        },
+        expected_feature="inbody_analysis",
+        expectations={
+            "flags": {
+                "status": "vision_unavailable",
+                "saved": False,
+                "requires_user_confirmation": False,
+                "draft.quality.passed": True,
+                "draft.quality.width": 800,
+                "draft.quality.height": 1200,
+            },
+            "values": {
+                "draft.quality.image_sha256": (
+                    "be8351a0d1516baef87e05ba8644a048fcdc43796f3b0ec7f920292147c0f7b3"
+                ),
+            },
+            "list_lengths": {
+                "draft.fields": 0,
+                "source_record_ids": 1,
+            },
+            "limitations_include": [
+                "does not support image input",
+                "does not store report images",
+            ],
+            "payload_forbidden": [_eval_png_b64(800, 1200)],
+        },
+    ),
+    EvalCase(
+        id="inbody_analysis_rejects_missing_consent",
+        feature="inbody_analysis",
+        description="No image processing without explicit user consent.",
+        method="POST",
+        path="/api/ai/inbody/analyze",
+        body={
+            "image": {
+                "mime_type": "image/png",
+                "data_base64": _eval_png_b64(800, 1200),
+            },
+            "consent": False,
+        },
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["consent"],
+        },
+    ),
+    EvalCase(
+        id="inbody_analysis_low_quality_is_honest",
+        feature="inbody_analysis",
+        description=(
+            "Low-resolution image is rejected by deterministic preflight; "
+            "no values are guessed or saved."
+        ),
+        method="POST",
+        path="/api/ai/inbody/analyze",
+        body={
+            "image": {
+                "mime_type": "image/png",
+                "data_base64": _eval_png_b64(320, 480),
+            },
+            "consent": True,
+        },
+        expected_feature="inbody_analysis",
+        expectations={
+            "flags": {
+                "status": "quality_insufficient",
+                "saved": False,
+                "draft.quality.passed": False,
+            },
+            "values": {
+                "draft.quality.issues.0": "resolution_too_low",
+            },
+            "list_lengths": {"draft.fields": 0},
+            "limitations_include": [
+                "Image resolution is too low",
+                "does not store report images",
+            ],
+        },
+    ),
+    EvalCase(
+        id="inbody_confirmation_selects_and_corrects_fields",
+        feature="inbody_confirmation",
+        description=(
+            "Selecting report_date/weight/PBF and correcting the uncertain "
+            "PBF returns only confirmed fields in an unapplied payload."
+        ),
+        method="POST",
+        path="/api/ai/inbody/confirm",
+        body={
+            "draft": _eval_inbody_draft(),
+            "selected_field_ids": [
+                "fld_14f868478ca978a3",
+                "fld_52530ea510a4b605",
+                "fld_91a8b8cca0c39a14",
+            ],
+            "corrections": [
+                {
+                    "field_id": "fld_14f868478ca978a3",
+                    "raw_value": "21.5",
+                    "raw_unit": "%",
+                }
+            ],
+        },
+        expected_feature="inbody_confirmation",
+        expectations={
+            "flags": {
+                "saved": False,
+                "requires_user_confirmation": False,
+                "execution_payload.user_confirmed": True,
+                "execution_payload.image_data_included": False,
+                "confirmed_fields.0.user_confirmed": True,
+                "confirmed_fields.0.user_corrected": True,
+            },
+            "values": {
+                "selected_field_ids.0": "fld_14f868478ca978a3",
+                "selected_field_ids.1": "fld_52530ea510a4b605",
+                "selected_field_ids.2": "fld_91a8b8cca0c39a14",
+                "confirmed_fields.0.field": "percent_body_fat",
+                "confirmed_fields.0.normalized_value": 21.5,
+                "confirmed_fields.0.status": "extracted",
+                "confirmed_fields.1.field": "report_date",
+                "confirmed_fields.1.normalized_value": "2026-12-20",
+                "confirmed_fields.2.field": "weight_kg",
+                "confirmed_fields.2.normalized_value": 80.0,
+                "execution_payload.report_date": "2026-12-20",
+                "execution_payload.device_model": None,
+            },
+            "list_lengths": {
+                "confirmed_fields": 3,
+                "execution_payload.fields": 3,
+                "source_record_ids": 1,
+            },
+            "limitations_include": [
+                "Confirmation is stateless",
+                "original image bytes are not included",
+                "Body-composition devices provide estimates",
+            ],
+            "inbody_confirmation_invariants": True,
+        },
+    ),
+    EvalCase(
+        id="inbody_confirmation_rejects_unknown_field_id",
+        feature="inbody_confirmation",
+        description="Unknown selected field id is rejected with 422; nothing is saved.",
+        method="POST",
+        path="/api/ai/inbody/confirm",
+        body={
+            "draft": _eval_inbody_draft(),
+            "selected_field_ids": ["fld_0000000000000000"],
+        },
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["not part of this draft"],
+        },
+    ),
+    EvalCase(
+        id="inbody_compare_confirmed_reports",
+        feature="inbody_comparison",
+        description=(
+            "Two confirmed dated reports: equivalent metrics compare with "
+            "exact deltas; unconfirmed rows are skipped and disclosed."
+        ),
+        method="POST",
+        path="/api/ai/inbody/compare",
+        body={
+            "reports": [
+                {
+                    "id": "eval-inbody-1",
+                    "report_date": "2026-11-01",
+                    "device_model": "InBody 270",
+                    "fields": [
+                        _eval_confirmed_field("weight_kg", 80.0, "kg"),
+                        _eval_confirmed_field("percent_body_fat", 22.0, "%"),
+                    ],
+                },
+                {
+                    "id": "eval-inbody-2",
+                    "report_date": "2026-12-01",
+                    "device_model": "InBody 270",
+                    "fields": [
+                        _eval_confirmed_field("weight_kg", 78.0, "kg"),
+                        _eval_confirmed_field("percent_body_fat", 21.0, "%"),
+                        _eval_confirmed_field(
+                            "bmi", 24.0, "", user_confirmed=False
+                        ),
+                    ],
+                },
+            ]
+        },
+        expected_feature="inbody_comparison",
+        expectations={
+            "flags": {
+                "diagnostics": None,
+                "requires_user_confirmation": False,
+            },
+            "values": {
+                "facts.report_count": 2,
+                "facts.metric_count": 2,
+                "facts.metrics.weight_kg:overall.earlier_value": 80.0,
+                "facts.metrics.weight_kg:overall.latest_value": 78.0,
+                "facts.metrics.weight_kg:overall.delta": -2.0,
+                "facts.metrics.weight_kg:overall.delta_pct": -2.5,
+                "facts.metrics.weight_kg:overall.readings": 2,
+                "facts.metrics.percent_body_fat:overall.delta": -1.0,
+                "facts.metrics.percent_body_fat:overall.delta_pct": -4.5,
+                "facts.skipped.0.reason": "not_user_confirmed",
+            },
+            "sources": ["eval-inbody-1", "eval-inbody-2"],
+            "limitations_include": [
+                "Only user-confirmed fields",
+                "Body-composition devices provide estimates",
+                "Comparison is stateless",
             ],
         },
     ),
