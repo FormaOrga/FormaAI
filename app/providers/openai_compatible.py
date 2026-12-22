@@ -22,6 +22,26 @@ from app.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _normalized_prompt_tokens(usage: dict, base_url: str) -> int | None:
+    """Extract prompt token usage, correcting a Groq cache double-count.
+
+    Groq's gpt-oss endpoints have been observed to report a cache-hit prompt
+    as ``prompt_tokens = actual + cached_tokens`` (e.g. 4614 with
+    ``cached_tokens=2304`` for a ~2310-token prompt), which inflates the
+    spend-budget check. OpenAI-compatible providers normally include cached
+    tokens inside ``prompt_tokens`` already, so only normalize for Groq.
+    """
+    raw = usage.get("prompt_tokens")
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        return None
+    if "groq.com" in base_url.lower():
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if isinstance(cached, int) and not isinstance(cached, bool) and cached > 0:
+            return max(0, raw - cached)
+    return raw
+
+
 class OpenAICompatibleProvider(BaseProvider):
     name = "openai-compatible"
 
@@ -85,7 +105,7 @@ class OpenAICompatibleProvider(BaseProvider):
                     usage = data.get("usage") or {}
                     return ProviderResponse(
                         text=choice,
-                        input_tokens=usage.get("prompt_tokens"),
+                        input_tokens=_normalized_prompt_tokens(usage, self.base_url),
                         output_tokens=usage.get("completion_tokens"),
                         model=model,
                         latency_ms=0,  # filled by caller via timing wrapper

@@ -11,6 +11,7 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/insights/workouts | /api/ai/insights/progress
                        | /api/ai/coaching/check-in
                        | /api/ai/training/plan-suggestion
+                       | /api/ai/training/plan-confirmation
                        | /api/ai/supplements/info
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
@@ -171,18 +172,30 @@ First concrete action type shipped: **`TrainingPlanProposal`**
 `training_plan_suggestion` skill, `app/plans.py`). It is deterministic
 (no model call), conservative (no exact loads/percentages or exercise
 replacements), always `applied: false`, and every change is optional and
-`requires_user_confirmation: true`. Suggested change areas: consistency,
-progression, recovery (RPE caution), muscle balance (only when catalogue
-attribution covers ≥60% of logged volume).
+`requires_user_confirmation: true`. Each change carries a stable
+content-addressed `change_id` (SHA-256 of canonical change fields).
+Suggested change areas: consistency, progression, recovery (RPE
+caution), muscle balance (only when catalogue attribution covers ≥60%
+of logged volume).
 
-Still open for other action types: profile updates, nutrition targets,
-and a backend **apply/confirm** endpoint that accepts only user-selected
-changes after approval. Add a response schema here and negotiate the
-ingest contract with FormaBackend — the contract is the seam.
+**Confirmation contract** (`POST /api/ai/training/plan-confirmation`,
+`app/plans.build_plan_confirmation`): the app sends the proposal back
+along with the user's `selected_change_ids`. The AI service is stateless
+and never calls a model: it verifies every `change_id` matches its
+change content (tampering/unknown ids → 422), rejects proposals already
+marked applied (409), preserves source ids and facts, and returns only
+the selected changes in an `execution_payload`
+(`action: apply_training_plan_adjustment`, `user_confirmed: true`).
+`applied` is always `false` — the app forwards the payload to the
+backend, which owns authorization, final validation, and persistence.
+
+Still open for other action types: profile updates and nutrition
+targets. The backend apply endpoint and its ingest contract are
+specified in [`docs/backend-integration.md`](docs/backend-integration.md).
 
 ## Evaluation harness (spec §16)
 
-`app/evaluation` is an offline-first harness with 19 golden cases covering
+`app/evaluation` is an offline-first harness with 23 golden cases covering
 every Phase 1/2 feature (`app/evaluation/cases.py`) and a documented
 rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
 

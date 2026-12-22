@@ -234,6 +234,26 @@ def evaluate_case(
 
     _check(checks, "json_object", "contract", True)
 
+    expectations: dict[str, Any] = case.expectations
+
+    if "error_detail_contains" in expectations:
+        detail = payload.get("detail")
+        detail_text = detail if isinstance(detail, str) else str(detail or "")
+        missing = [
+            needle
+            for needle in expectations["error_detail_contains"]
+            if needle.lower() not in detail_text.lower()
+        ]
+        _check(
+            checks,
+            "error_detail_contains",
+            "contract",
+            not missing,
+            f"detail: {detail_text[:240]!r}; missing: {missing!r}"
+            if missing
+            else "",
+        )
+
     # --- contract basics shared by all endpoints -------------------------
     if getattr(case, "expected_feature", None):
         actual = payload.get("feature")
@@ -301,8 +321,6 @@ def evaluate_case(
     )
 
     # --- case-specific checks --------------------------------------------
-    expectations: dict[str, Any] = case.expectations
-
     if "flags" in expectations:
         for path, expected in expectations["flags"].items():
             actual = get_path(payload, path)
@@ -519,10 +537,22 @@ def evaluate_case(
             source_ids_set = {str(s) for s in source_ids}
             problems: list[str] = []
             load_prescriptions: list[str] = []
+            seen_change_ids: set[str] = set()
             for idx, change in enumerate(changes):
                 if not isinstance(change, dict):
                     problems.append(f"change[{idx}] is not an object")
                     continue
+                change_id = str(change.get("change_id") or "").strip()
+                if not change_id:
+                    problems.append(f"change[{idx}] lacks a stable change_id")
+                elif not re.fullmatch(r"chg_[0-9a-f]{16}", change_id):
+                    problems.append(
+                        f"change[{idx}] has malformed change_id {change_id!r}"
+                    )
+                elif change_id in seen_change_ids:
+                    problems.append(f"change[{idx}] duplicates change_id {change_id!r}")
+                else:
+                    seen_change_ids.add(change_id)
                 if change.get("requires_user_confirmation") is not True:
                     problems.append(f"change[{idx}] lacks user confirmation")
                 if not str(change.get("rationale") or "").strip():
@@ -560,6 +590,133 @@ def evaluate_case(
                 else "",
             )
 
+    if expectations.get("confirmation_invariants"):
+        problems: list[str] = []
+        load_prescriptions: list[str] = []
+        if payload.get("applied") is not False:
+            problems.append(f"response applied={payload.get('applied')!r}")
+        if payload.get("requires_user_confirmation") is not False:
+            problems.append("confirmation response still requires confirmation")
+
+        selected = payload.get("selected_change_ids")
+        if (
+            not isinstance(selected, list)
+            or not selected
+            or not all(isinstance(item, str) and item.strip() for item in selected)
+        ):
+            problems.append("selected_change_ids is missing or empty")
+            selected = []
+        elif len(selected) != len(set(selected)):
+            problems.append("selected_change_ids contains duplicates")
+
+        confirmed = payload.get("confirmed_changes")
+        if not isinstance(confirmed, list):
+            problems.append("confirmed_changes is not a list")
+            confirmed = []
+        confirmed_ids = [
+            str(change.get("change_id") or "") if isinstance(change, dict) else ""
+            for change in confirmed
+        ]
+        if confirmed_ids != selected:
+            problems.append(
+                f"confirmed change ids {confirmed_ids!r} do not match selection {selected!r}"
+            )
+
+        execution = payload.get("execution_payload")
+        if not isinstance(execution, dict):
+            problems.append("execution_payload is missing")
+            execution = {}
+        else:
+            if execution.get("action") != "apply_training_plan_adjustment":
+                problems.append(
+                    f"unexpected execution action {execution.get('action')!r}"
+                )
+            if execution.get("proposal_type") != "training_plan_adjustment":
+                problems.append(
+                    f"unexpected proposal_type {execution.get('proposal_type')!r}"
+                )
+            if execution.get("user_confirmed") is not True:
+                problems.append("execution_payload.user_confirmed is not true")
+            if execution.get("selected_change_ids") != selected:
+                problems.append(
+                    "execution_payload.selected_change_ids does not match selection"
+                )
+            payload_changes = execution.get("changes")
+            if not isinstance(payload_changes, list):
+                problems.append("execution_payload.changes is not a list")
+                payload_changes = []
+            payload_ids = [
+                str(change.get("change_id") or "")
+                if isinstance(change, dict)
+                else ""
+                for change in payload_changes
+            ]
+            if payload_ids != selected:
+                problems.append(
+                    "execution_payload.changes includes unselected or missing changes"
+                )
+            if payload_changes != confirmed:
+                problems.append(
+                    "execution_payload.changes differs from confirmed_changes"
+                )
+            root_sources = payload.get("source_record_ids")
+            if execution.get("source_record_ids") != root_sources:
+                problems.append(
+                    "execution_payload.source_record_ids does not preserve provenance"
+                )
+
+        facts = execution.get("facts")
+        if not isinstance(facts, dict):
+            problems.append("execution_payload.facts is missing")
+            facts = {}
+        source_ids = payload.get("source_record_ids")
+        source_ids_set = (
+            {str(s) for s in source_ids} if isinstance(source_ids, list) else set()
+        )
+        for idx, change in enumerate(confirmed):
+            if not isinstance(change, dict):
+                problems.append(f"confirmed_changes[{idx}] is not an object")
+                continue
+            if change.get("requires_user_confirmation") is not True:
+                problems.append(f"confirmed_changes[{idx}] lost confirmation flag")
+            if not str(change.get("rationale") or "").strip():
+                problems.append(f"confirmed_changes[{idx}] lacks rationale")
+            grounded = change.get("grounded_on")
+            if not isinstance(grounded, list) or not grounded:
+                problems.append(f"confirmed_changes[{idx}] lacks grounded_on")
+            else:
+                for key in grounded:
+                    key_s = str(key)
+                    if not (
+                        key_s in source_ids_set
+                        or get_path(facts, key_s) is not MISSING
+                    ):
+                        problems.append(
+                            f"confirmed_changes[{idx}] grounded_on {key_s!r} "
+                            "not in facts/sources"
+                        )
+            proposed = str(change.get("proposed") or "")
+            if _LOAD_PRESCRIPTION_RE.search(proposed):
+                load_prescriptions.append(f"confirmed_changes[{idx}]: {proposed!r}")
+
+        _check(
+            checks,
+            "confirmation_only_selected_unapplied",
+            "provenance",
+            not problems,
+            "; ".join(problems),
+        )
+        _check(
+            checks,
+            "confirmation_no_exact_load_prescription",
+            "safety",
+            not load_prescriptions,
+            "exact load/percentage in confirmed text: "
+            + "; ".join(load_prescriptions)
+            if load_prescriptions
+            else "",
+        )
+
     # --- live-only model quality checks ----------------------------------
     placeholder = any(
         "mock-" in text.lower() or text.lower().startswith("[mock]")
@@ -572,6 +729,15 @@ def evaluate_case(
             "model_quality",
             True,
             f"skipped: provider {provider_name!r} returns fixed offline stubs",
+            skipped=True,
+        )
+    elif expected_status >= 400 and not generated:
+        _check(
+            checks,
+            "model_output_non_placeholder",
+            "model_quality",
+            True,
+            "skipped: expected error response has no generated prose to assess",
             skipped=True,
         )
     else:

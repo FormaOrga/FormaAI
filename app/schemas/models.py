@@ -101,6 +101,7 @@ class Feature(str, Enum):
     COACHING_CHECK_IN = "coaching_check_in"  # Phase 2 optional coaching workflow
     SUPPLEMENT_INFORMATION = "supplement_information"  # spec §9 (general info only)
     TRAINING_PLAN_SUGGESTION = "training_plan_suggestion"  # Phase 2 user-confirmed proposal
+    TRAINING_PLAN_CONFIRMATION = "training_plan_confirmation"  # stateless confirmation -> backend-ready payload
 
 
 class ContextScope(BaseModel):
@@ -393,6 +394,13 @@ class ProposedChange(BaseModel):
     (spec §4, §14 — AI never silently rewrites a plan).
     """
 
+    change_id: str = Field(
+        default="",
+        description=(
+            "Stable content-addressed id (derived by the service from the "
+            "change fields) used to select/track a user-confirmed change"
+        ),
+    )
     area: str = Field(..., description="consistency | progression | recovery | muscle_balance | ...")
     current: str
     proposed: str
@@ -426,6 +434,48 @@ class TrainingPlanSuggestionRequest(BaseModel):
 class TrainingPlanSuggestionResponse(InsightEnvelope):
     feature: Literal["training_plan_suggestion"]
     proposal: TrainingPlanProposal
+
+
+_ChangeId = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+
+
+class TrainingPlanConfirmationRequest(BaseModel):
+    """Confirm a subset of a previously proposed plan adjustment.
+
+    Stateless: the client sends back the proposal it displayed plus the ids
+    of the changes the user explicitly approved. The AI service validates
+    the selection and returns a backend-ready execution payload; it never
+    applies or persists anything itself.
+    """
+
+    proposal: TrainingPlanProposal
+    selected_change_ids: list[_ChangeId] = Field(..., min_length=1, max_length=50)
+
+
+class PlanExecutionPayload(BaseModel):
+    """Backend-ready, user-approved adjustment payload (never auto-applied)."""
+
+    action: Literal["apply_training_plan_adjustment"] = (
+        "apply_training_plan_adjustment"
+    )
+    proposal_type: Literal["training_plan_adjustment"] = (
+        "training_plan_adjustment"
+    )
+    selected_change_ids: list[str] = Field(default_factory=list)
+    changes: list[ProposedChange] = Field(default_factory=list)
+    source_record_ids: list[str] = Field(default_factory=list)
+    facts: dict[str, Any] = Field(default_factory=dict)
+    user_confirmed: bool = True
+
+
+class TrainingPlanConfirmationResponse(InsightEnvelope):
+    feature: Literal["training_plan_confirmation"]
+    applied: bool = False
+    selected_change_ids: list[str] = Field(default_factory=list)
+    confirmed_changes: list[ProposedChange] = Field(default_factory=list)
+    execution_payload: PlanExecutionPayload
 
 
 _SupplementName = Annotated[

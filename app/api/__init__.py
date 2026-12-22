@@ -10,6 +10,7 @@ Endpoints:
   POST /api/ai/insights/progress  deterministic measurement trends + interpretation
   POST /api/ai/coaching/check-in  opt-in, evidence-gated cross-domain check-in
   POST /api/ai/training/plan-suggestion  typed, user-confirmed plan proposal
+  POST /api/ai/training/plan-confirmation  validate selection -> backend payload (never applies)
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   POST /api/ai/skills/run         invoke a registered agentic skill by name
@@ -31,7 +32,11 @@ from app.context import FormaClient
 from app.feedback import sink as feedback_sink
 from app.nutrition import filter_recent, filter_recent_water
 from app.orchestrator import Orchestrator
-from app.plans import build_plan_proposal
+from app.plans import (
+    PlanConfirmationError,
+    build_plan_confirmation,
+    build_plan_proposal,
+)
 from app.progress import filter_recent_progress, sample_progress
 from app.providers import ProviderError
 from app.providers.factory import build_provider
@@ -54,6 +59,8 @@ from app.schemas import (
     SkillInvocationResponse,
     SupplementInfoRequest,
     SupplementInfoResponse,
+    TrainingPlanConfirmationRequest,
+    TrainingPlanConfirmationResponse,
     TrainingPlanSuggestionRequest,
     TrainingPlanSuggestionResponse,
     WaterEntry,
@@ -444,6 +451,49 @@ async def training_plan_suggestion(
         generated_at=datetime.now(timezone.utc).isoformat(),
         requires_user_confirmation=proposal["requires_user_confirmation"],
         proposal=proposal,
+    )
+
+
+@router.post(
+    "/api/ai/training/plan-confirmation",
+    response_model=TrainingPlanConfirmationResponse,
+)
+async def training_plan_confirmation(
+    body: TrainingPlanConfirmationRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> TrainingPlanConfirmationResponse:
+    """Validate a user's selected plan changes and return an execution payload.
+
+    Deterministic and stateless (no model call, no backend write): checks the
+    proposal's stable change ids against their content, rejects unknown or
+    tampered selections, and includes only selected changes. The response is
+    always ``applied: false``; the app forwards ``execution_payload`` to the
+    backend apply endpoint, which owns authorization and persistence.
+    """
+    try:
+        confirmation = build_plan_confirmation(
+            body.proposal, body.selected_change_ids
+        )
+    except PlanConfirmationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - malformed proposal payload
+        raise HTTPException(
+            status_code=422, detail=f"Invalid training plan proposal: {exc}"
+        ) from exc
+
+    return TrainingPlanConfirmationResponse(
+        feature="training_plan_confirmation",
+        summary=confirmation["summary"],
+        observations=confirmation["observations"],
+        recommendations=confirmation["recommendations"],
+        limitations=confirmation["limitations"],
+        source_record_ids=confirmation["source_record_ids"],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        requires_user_confirmation=confirmation["requires_user_confirmation"],
+        applied=confirmation["applied"],
+        selected_change_ids=confirmation["selected_change_ids"],
+        confirmed_changes=confirmation["confirmed_changes"],
+        execution_payload=confirmation["execution_payload"],
     )
 
 

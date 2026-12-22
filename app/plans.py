@@ -1,11 +1,13 @@
 """Deterministic, user-confirmed training-plan proposals (spec §4, §14, §12.3).
 
 This is the first concrete *agentic action* shape: the AI service drafts a
-typed ``TrainingPlanProposal`` with a rationale and provenance
-(``grounded_on``) for every change, but **never applies or persists it**.
-The user reviews the proposal in the app; only after explicit confirmation
-may the app call a backend endpoint to execute anything. Today the backend
-has no plan-write endpoint, so ``applied`` is always ``False``.
+typed ``TrainingPlanProposal`` with a stable content-addressed ``change_id``,
+a rationale and provenance (``grounded_on``) for every change, but **never
+applies or persists it**. The user reviews the proposal in the app and
+confirms a subset via ``POST /api/ai/training/plan-confirmation``
+(``build_plan_confirmation``), which validates the selection and returns a
+backend-ready ``execution_payload``. The backend owns the write; until its
+apply endpoint exists, ``applied`` is always ``False``.
 
 All numbers in the facts are computed in ``app.workouts`` /
 ``app.deterministic``. The rules below are deliberately conservative and
@@ -16,6 +18,8 @@ muscle attribution into optional guidance.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date
 from typing import Any
 
@@ -371,6 +375,9 @@ def build_plan_proposal(
         "concerning symptoms."
     )
 
+    for change in changes:
+        change.change_id = compute_change_id(change)
+
     proposal = TrainingPlanProposal(
         proposal_type="training_plan_adjustment",
         summary=summary,
@@ -382,3 +389,156 @@ def build_plan_proposal(
         source_record_ids=source_ids,
     )
     return proposal.model_dump()
+
+
+def _canonical_change_fields(change: ProposedChange) -> dict[str, Any]:
+    """Canonical fields hashed into a change's stable id.
+
+    Excludes ``change_id`` itself (obviously) and nothing else: any edit to
+    the recommendation or its provenance changes the id, so the confirmation
+    endpoint can detect a tampered proposal/selection.
+    """
+    return {
+        "area": str(change.area),
+        "current": str(change.current),
+        "proposed": str(change.proposed),
+        "rationale": str(change.rationale),
+        "grounded_on": [str(item) for item in change.grounded_on],
+        "requires_user_confirmation": bool(change.requires_user_confirmation),
+    }
+
+
+# Stable change ids are content-addressed (SHA-256 of canonical JSON).
+# Regenerating the same proposal produces the same ids, while editing any
+# proposed field text invalidates the old id.
+def compute_change_id(change: ProposedChange) -> str:
+    canonical = json.dumps(
+        _canonical_change_fields(change),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    return f"chg_{digest}"
+
+
+class PlanConfirmationError(ValueError):
+    """A requested confirmation does not match a valid plan proposal."""
+
+    def __init__(self, message: str, *, status_code: int = 422) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def build_plan_confirmation(
+    proposal: TrainingPlanProposal | dict[str, Any],
+    selected_change_ids: list[str],
+) -> dict[str, Any]:
+    """Validate a user selection and build a backend-ready payload.
+
+    Stateless by design: validates that the proposal is still unapplied, that
+    every change id matches its content (tamper check), and that every
+    selected id belongs to the proposal. Only the selected changes are
+    included in the execution payload. Nothing is applied or persisted here.
+    """
+    if isinstance(proposal, dict):
+        proposal = TrainingPlanProposal.model_validate(proposal)
+    if proposal.applied:
+        raise PlanConfirmationError(
+            "Proposal is marked as applied; only unapplied proposals can be "
+            "confirmed.",
+            status_code=409,
+        )
+    if not proposal.changes:
+        raise PlanConfirmationError(
+            "Proposal has no changes to confirm."
+        )
+
+    by_id: dict[str, ProposedChange] = {}
+    for index, change in enumerate(proposal.changes):
+        change_id = str(change.change_id or "").strip()
+        if not change_id:
+            raise PlanConfirmationError(
+                f"Proposal change[{index}] is missing a stable change_id."
+            )
+        expected = compute_change_id(change)
+        if change_id != expected:
+            raise PlanConfirmationError(
+                f"Proposal change[{index}] failed its integrity check: "
+                "change_id does not match the change content."
+            )
+        if change.requires_user_confirmation is not True:
+            raise PlanConfirmationError(
+                f"Proposal change[{index}] is not marked for user confirmation."
+            )
+        if change_id in by_id:
+            raise PlanConfirmationError(
+                f"Proposal contains duplicate change_id {change_id!r}."
+            )
+        by_id[change_id] = change
+
+    cleaned_ids = [str(item).strip() for item in selected_change_ids]
+    if not cleaned_ids:
+        raise PlanConfirmationError(
+            "Select at least one proposed change to confirm."
+        )
+    if len(cleaned_ids) != len(set(cleaned_ids)):
+        raise PlanConfirmationError(
+            "selected_change_ids contains duplicate change ids."
+        )
+    unknown = [item for item in cleaned_ids if item not in by_id]
+    if unknown:
+        raise PlanConfirmationError(
+            "Selected change id(s) are not part of this proposal: "
+            + ", ".join(unknown)
+        )
+
+    selected = [by_id[item] for item in cleaned_ids]
+    selected_ids = [change.change_id for change in selected]
+
+    limitations: list[str] = []
+
+    def add_limitation(text: str) -> None:
+        if text and text not in limitations:
+            limitations.append(text)
+
+    for note in proposal.limitations:
+        add_limitation(note)
+    add_limitation(
+        "Confirmation is stateless: the AI service has not applied, saved, "
+        "or sent anything to FormaBackend. Only the selected change(s) are "
+        "included; unselected suggestions remain unapplied."
+    )
+    add_limitation(
+        "The app must forward execution_payload to the backend apply "
+        "endpoint with the user's bearer token; the backend owns "
+        "authorization, final validation, and persistence."
+    )
+
+    summary = (
+        f"Confirmed {len(selected)} of {len(proposal.changes)} proposed "
+        "training-plan change(s) for backend execution. Nothing has been "
+        "applied or saved by the AI service."
+    )
+    payload = {
+        "action": "apply_training_plan_adjustment",
+        "proposal_type": proposal.proposal_type,
+        "selected_change_ids": selected_ids,
+        "changes": [change.model_dump() for change in selected],
+        "source_record_ids": list(proposal.source_record_ids),
+        "facts": dict(proposal.facts),
+        "user_confirmed": True,
+    }
+    return {
+        "feature": "training_plan_confirmation",
+        "summary": summary,
+        "observations": [],
+        "recommendations": [],
+        "limitations": limitations,
+        "source_record_ids": list(proposal.source_record_ids),
+        "requires_user_confirmation": False,
+        "applied": False,
+        "selected_change_ids": selected_ids,
+        "confirmed_changes": [change.model_dump() for change in selected],
+        "execution_payload": payload,
+    }

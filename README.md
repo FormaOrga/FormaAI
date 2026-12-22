@@ -68,15 +68,23 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 - `POST /api/ai/training/plan-suggestion` — typed, user-confirmed
   training-plan proposal (Phase 2, spec §4/§14): deterministic rules in
   `app/plans.py` draft optional changes (consistency, conservative
-  progression, recovery caution, muscle balance) each with `rationale`
-  and `grounded_on` provenance. `proposal.applied` is always `false` and
-  nothing is persisted — the app must collect user confirmation and the
-  backend owns any write. Uses client-supplied workouts, or dev-only
-  `FORMA_DEV_SAMPLE_WORKOUTS=true` preview history (always flagged).
+  progression, recovery caution, muscle balance) each with a stable
+  content-addressed `change_id`, `rationale` and `grounded_on` provenance.
+  `proposal.applied` is always `false` and nothing is persisted — the app
+  must collect user confirmation and the backend owns any write. Uses
+  client-supplied workouts, or dev-only `FORMA_DEV_SAMPLE_WORKOUTS=true`
+  preview history (always flagged).
+- `POST /api/ai/training/plan-confirmation` — stateless confirmation
+  contract (Phase 2, spec §4/§14): accepts the proposal plus the user's
+  selected `selected_change_ids`, verifies every stable id against its
+  change content, rejects unknown/tampered selections (422) or already-
+  applied proposals (409), and returns only the selected changes in a
+  `execution_payload` ready for FormaBackend. It never calls a model,
+  never applies or stores anything, and always returns `applied: false`.
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
-- `python -m app.evaluation` — spec §16 evaluation harness: 19 golden
+- `python -m app.evaluation` — spec §16 evaluation harness: 23 golden
   cases across every shipped feature scored against a documented rubric
   (contract, deterministic accuracy, provenance, missing-data honesty,
   safety, observability, live model quality). Offline mode uses the mock
@@ -171,7 +179,7 @@ app/
   workouts.py     workout review math + dev-only preview workout sample
   progress.py     measurement trend math + dev-only preview sample
   coaching.py     cross-domain check-in facts, coverage, evidence gating, signals
-  plans.py        typed, user-confirmed training-plan proposal rules
+  plans.py        typed plan proposals, stable change ids, confirmation validation
   evaluation/     spec §16 golden cases, rubric, runner + CLI scorecard
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
@@ -185,11 +193,13 @@ docs/backend-integration.md  handoff checklist for the .NET backend
 
 - **Phase 2** — personalized insights + user-confirmed suggestions:
   workout review, progress trends, optional opt-in coaching check-ins,
-  and typed training-plan proposals
+  typed training-plan proposals/confirmations
   (endpoints shipped against the planned `GET /workouts` and
   `GET /progress` contracts; demo them now with
   `FORMA_DEV_SAMPLE_WORKOUTS=true` / `FORMA_DEV_SAMPLE_PROGRESS=true`
   until the backend endpoints land — KI-06). Proposals are never applied
-  by the AI service; plan execution awaits a backend write endpoint.
+  by the AI service; the stateless plan-confirmation endpoint validates
+  selected change ids and returns a backend-ready payload, while plan
+  execution awaits the FormaBackend apply endpoint.
 - **Phase 3** — InBody report extraction (image → metrics; Gemini vision)
 - **Phase 4** — video form analysis

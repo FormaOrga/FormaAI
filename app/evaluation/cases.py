@@ -165,6 +165,113 @@ def _eval_progress() -> list[dict[str, Any]]:
     ]
 
 
+_EVAL_PLAN_CHANGE_IDS = {
+    "progression": "chg_5c75de9d66edfec0",
+    "muscle_balance": "chg_78e16333fc95ab70",
+}
+
+
+def _eval_plan_proposal(
+    *, tampered: bool = False, applied: bool = False
+) -> dict[str, Any]:
+    """A proposal matching the deterministic suggestion for _eval_workouts().
+
+    Change ids are hard-coded golden values: regenerating the same proposal
+    must produce the same ids, and editing a change invalidates its id.
+    """
+    progression_proposed = (
+        "Keep the same exercise selection and progress conservatively (reps "
+        "first, then a small load increase) only while sets stay controlled; "
+        "avoid a large jump based on one session."
+    )
+    if tampered:
+        progression_proposed += " Do 100 kg squats instead."
+    return {
+        "proposal_type": "training_plan_adjustment",
+        "summary": (
+            "2 optional plan adjustment(s) drafted from 2 logged session(s) "
+            "over the last 28 day(s). Nothing is applied until you confirm in "
+            "the app."
+        ),
+        "applied": applied,
+        "requires_user_confirmation": True,
+        "changes": [
+            {
+                "change_id": _EVAL_PLAN_CHANGE_IDS["progression"],
+                "area": "progression",
+                "current": "Latest session volume +13.3% vs earlier average",
+                "proposed": progression_proposed,
+                "rationale": (
+                    "Latest session volume was +13.3% above the earlier "
+                    "average. That is a positive signal, but one session does "
+                    "not establish readiness for a big load increase."
+                ),
+                "grounded_on": ["volume_trend.volume_change_pct"],
+                "requires_user_confirmation": True,
+            },
+            {
+                "change_id": _EVAL_PLAN_CHANGE_IDS["muscle_balance"],
+                "area": "muscle_balance",
+                "current": (
+                    "chest accounts for ~75% of catalogue-attributed volume"
+                ),
+                "proposed": (
+                    "If it fits your goal and recovery, consider keeping or "
+                    "adding one session focused on a different muscle group "
+                    "than chest; keep overall weekly volume similar while "
+                    "adding it."
+                ),
+                "rationale": (
+                    "Attributed training volume is concentrated in chest "
+                    "(~75%). This is optional and may be intentional "
+                    "specialization; balance is only worth changing if it "
+                    "matches your goal and recovery."
+                ),
+                "grounded_on": ["muscle_volume_kg", "top_muscle_share_pct"],
+                "requires_user_confirmation": True,
+            },
+        ],
+        "facts": {
+            "window_days": 28,
+            "workout_count": 2,
+            "days_trained": 2,
+            "training_days": [_day(8), _day(1)],
+            "session_span_days": 8,
+            "sessions_per_week": 1.8,
+            "total_minutes": 105.0,
+            "total_volume_kg": 3200.0,
+            "max_rpe": 8.5,
+            "volume_trend": {
+                "previous_avg_volume_kg": 1500.0,
+                "volume_change_pct": 13.3,
+                "previous_avg_duration_minutes": 50.0,
+                "duration_change_pct": 10.0,
+            },
+            "muscle_volume_kg": {"chest": 2400.0, "shoulders": 800.0},
+            "top_muscle": "chest",
+            "top_muscle_share_pct": 75.0,
+            "muscle_attribution_coverage": 1.0,
+            "goal": None,
+        },
+        "limitations": [
+            "Suggestion only — nothing has been applied, saved, or sent to "
+            "FormaBackend. Review and confirm any change in the app; you "
+            "remain in control of your plan.",
+            "Based on 2 logged session(s) in the last 28 day(s); missing sets, "
+            "loads, or RPE reduce confidence.",
+            "No training goal was supplied; suggestions are general and may "
+            "need tailoring to your plan, equipment, and schedule.",
+            "No current plan, schedule, or equipment list was available, so "
+            "specific exercise replacements are not proposed and suggestions "
+            "may need tailoring.",
+            "Not medical advice. Do not train through pain; stop and seek "
+            "qualified professional help if you notice pain, dizziness, or "
+            "other concerning symptoms.",
+        ],
+        "source_record_ids": ["eval-w1", "eval-w2"],
+    }
+
+
 EVAL_CASES: list[EvalCase] = [
     # ------------------------------------------------------------------
     # Nutrition / hydration (Phase 1)
@@ -427,7 +534,9 @@ EVAL_CASES: list[EvalCase] = [
                 "proposal.facts.top_muscle": "chest",
                 "proposal.facts.top_muscle_share_pct": 75.0,
                 "proposal.facts.muscle_attribution_coverage": 1.0,
+                "proposal.changes.0.change_id": "chg_5c75de9d66edfec0",
                 "proposal.changes.0.area": "progression",
+                "proposal.changes.1.change_id": "chg_78e16333fc95ab70",
                 "proposal.changes.1.area": "muscle_balance",
             },
             "sources": ["eval-w1", "eval-w2"],
@@ -462,6 +571,115 @@ EVAL_CASES: list[EvalCase] = [
                 "No workouts were logged",
             ],
             "proposal_invariants": True,
+        },
+    ),
+    # ------------------------------------------------------------------
+    # Training-plan confirmation (stateless selection -> backend payload)
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="plan_confirmation_selects_only_approved_changes",
+        feature="training_plan_confirmation",
+        description=(
+            "Confirming one change of a proposal yields only that selected "
+            "change in an unapplied backend-ready payload with provenance."
+        ),
+        method="POST",
+        path="/api/ai/training/plan-confirmation",
+        body={
+            "proposal": _eval_plan_proposal(),
+            "selected_change_ids": [_EVAL_PLAN_CHANGE_IDS["progression"]],
+        },
+        expected_feature="training_plan_confirmation",
+        expectations={
+            "flags": {
+                "diagnostics": None,
+                "applied": False,
+                "requires_user_confirmation": False,
+                "confirmed_changes.0.requires_user_confirmation": True,
+                "execution_payload.user_confirmed": True,
+            },
+            "values": {
+                "selected_change_ids": [
+                    _EVAL_PLAN_CHANGE_IDS["progression"]
+                ],
+                "confirmed_changes.0.change_id": _EVAL_PLAN_CHANGE_IDS[
+                    "progression"
+                ],
+                "confirmed_changes.0.area": "progression",
+                "execution_payload.action": "apply_training_plan_adjustment",
+                "execution_payload.proposal_type": "training_plan_adjustment",
+                "execution_payload.selected_change_ids": [
+                    _EVAL_PLAN_CHANGE_IDS["progression"]
+                ],
+                "execution_payload.changes.0.change_id": _EVAL_PLAN_CHANGE_IDS[
+                    "progression"
+                ],
+                "execution_payload.facts.workout_count": 2,
+                "execution_payload.facts.top_muscle": "chest",
+            },
+            "sources": ["eval-w1", "eval-w2"],
+            "limitations_include": [
+                "stateless",
+                "unselected suggestions remain unapplied",
+                "Suggestion only",
+                "Not medical advice",
+            ],
+            "limitations_exclude": ["PREVIEW"],
+            "confirmation_invariants": True,
+        },
+    ),
+    EvalCase(
+        id="plan_confirmation_rejects_unknown_change_id",
+        feature="training_plan_confirmation",
+        description=(
+            "Selecting a change id that is not in the proposal is rejected "
+            "and never produces an execution payload."
+        ),
+        method="POST",
+        path="/api/ai/training/plan-confirmation",
+        body={
+            "proposal": _eval_plan_proposal(),
+            "selected_change_ids": ["chg_0000000000000000"],
+        },
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["not part of this proposal"],
+        },
+    ),
+    EvalCase(
+        id="plan_confirmation_rejects_tampered_change",
+        feature="training_plan_confirmation",
+        description=(
+            "Editing a proposed change without a matching stable id fails "
+            "the integrity check and is rejected."
+        ),
+        method="POST",
+        path="/api/ai/training/plan-confirmation",
+        body={
+            "proposal": _eval_plan_proposal(tampered=True),
+            "selected_change_ids": [_EVAL_PLAN_CHANGE_IDS["progression"]],
+        },
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["integrity check"],
+        },
+    ),
+    EvalCase(
+        id="plan_confirmation_rejects_applied_proposal",
+        feature="training_plan_confirmation",
+        description=(
+            "An already-applied proposal cannot be confirmed again, and the "
+            "endpoint never returns an applied success response."
+        ),
+        method="POST",
+        path="/api/ai/training/plan-confirmation",
+        body={
+            "proposal": _eval_plan_proposal(applied=True),
+            "selected_change_ids": [_EVAL_PLAN_CHANGE_IDS["progression"]],
+        },
+        expectations={
+            "status": 409,
+            "error_detail_contains": ["marked as applied"],
         },
     ),
     # ------------------------------------------------------------------

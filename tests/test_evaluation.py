@@ -157,6 +157,22 @@ def test_rubric_live_only_checks_skip_offline_and_run_live():
     assert statuses["model_output_non_placeholder"] == "fail"
 
 
+def test_live_model_quality_check_skips_rejection_responses():
+    case = _case({"status": 422, "error_detail_contains": ["not part"]})
+    result = evaluate_case(
+        case,
+        status_code=422,
+        payload={"detail": "Selected change id is not part of this proposal."},
+        provider_name="groq",
+        live=True,
+    )
+    assert result.passed
+    check = next(
+        c for c in result.checks if c.name == "model_output_non_placeholder"
+    )
+    assert check.status == "skip"
+
+
 def test_get_path_and_values_equal_helpers():
     payload = {"facts": {"items": [{"x": 1.0000001}, {"x": None}]}}
     assert get_path(payload, "facts.items.0.x") == 1.0000001

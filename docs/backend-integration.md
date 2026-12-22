@@ -214,12 +214,78 @@ metadata-only logging (comment text is never stored). If the backend adds a
 feedback table/endpoint, the AI service can route writes there; not needed
 for any user-facing feature yet.
 
+### P1 — training-plan apply endpoint (executes confirmed proposals)
+
+The AI service now has the full agentic *propose → confirm* half:
+`POST /api/ai/training/plan-suggestion` returns a typed proposal with
+stable `change_id`s, and `POST /api/ai/training/plan-confirmation`
+validates the user's selected ids and returns a backend-ready
+`execution_payload` (still `applied: false`). The AI service never calls
+the backend write itself; the app posts the payload after the user
+confirms. FormaBackend needs to add the write/apply endpoint that owns
+authorization, final validation, and persistence.
+
+Proposed endpoint (path negotiable — this is the contract seam):
+
+`POST /api/training-plan/apply` with the user's Bearer JWT.
+
+Request body (the app forwards `execution_payload`; ASP.NET camelCase
+shown, the AI response uses snake_case per its own API convention):
+
+```json
+{
+  "action": "apply_training_plan_adjustment",
+  "proposalType": "training_plan_adjustment",
+  "selectedChangeIds": ["chg_5c75de9d66edfec0"],
+  "changes": [
+    {
+      "changeId": "chg_5c75de9d66edfec0",
+      "area": "progression",
+      "current": "Latest session volume +13.3% vs earlier average",
+      "proposed": "Keep the same exercise selection and progress conservatively ...",
+      "rationale": "Latest session volume was +13.3% above the earlier average ...",
+      "groundedOn": ["volume_trend.volume_change_pct"],
+      "requiresUserConfirmation": true
+    }
+  ],
+  "sourceRecordIds": ["guid-w1", "guid-w2"],
+  "facts": { "window_days": 28, "workout_count": 2 },
+  "userConfirmed": true
+}
+```
+
+- Ownership: derive the user from the JWT `sub` claim; never accept a
+  `userId` from the body. Verify any referenced workouts/plan belong to
+  that user.
+- Final validation: the AI service's `change_id` content check detects
+  accidental/tampered ids, but it is **not** an authorization boundary
+  (the algorithm is public and proposals are stateless). The backend must
+  independently validate `action`, change areas, ownership, and any plan
+  version/staleness rules before writing.
+- Idempotency: accept an optional `Idempotency-Key`/selected change ids
+  so retries do not apply the same adjustment twice; reject stale
+  proposals with `409 Conflict`.
+- Response on success (only after the write commits):
+  ```json
+  {
+    "applied": true,
+    "appliedChangeIds": ["chg_5c75de9d66edfec0"],
+    "planVersion": 3,
+    "appliedAt": "2026-12-22T09:00:00Z"
+  }
+  ```
+- The AI service never sets `applied: true`; only this backend response
+  may mark a change applied. `400`/`409`/`422` responses should carry a
+  short machine-readable reason so the app can keep the proposal open.
+- Until this endpoint exists, the app can display confirmed changes as
+  pending and must not claim they were saved.
+
 ## 3. What already works without backend changes
 
 - Chat, exercise comparison, nutrition/hydration/workout/progress insights,
-  optional coaching check-ins, training-plan proposals and supplement info
-  all run with zero keys (mock provider) and zero backend availability
-  (graceful `limitations` notes).
+  optional coaching check-ins, training-plan proposals/confirmations and
+  supplement info all run with zero keys (mock provider) and zero backend
+  availability (graceful `limitations` notes).
 - Client-supplied payloads work today for every insight endpoint (and chat
   `context`, nutrition/hydration meals/entries, workouts, progress
   `entries`, exercise catalogue via `payload.exercises` skill).
