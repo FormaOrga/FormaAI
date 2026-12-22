@@ -210,9 +210,13 @@ current value, not dated history). New entity + endpoint proposed:
 ### P3 — feedback sink (optional)
 
 `POST /api/ai/feedback` is currently an in-process bounded ring buffer with
-metadata-only logging (comment text is never stored). If the backend adds a
-feedback table/endpoint, the AI service can route writes there; not needed
-for any user-facing feature yet.
+metadata-only logging (feature, helpfulness, optional `failure_category`,
+comment-present boolean; comment text is never stored) and
+`GET /api/ai/feedback/review` exposes a redacted aggregate review plus
+recurring-failure candidates for manual golden-case review. If the backend
+adds a feedback table/endpoint, the AI service can route writes there; not
+needed for any user-facing feature yet. Feedback resets when the AI service
+process restarts.
 
 ### P1 — training-plan apply endpoint (executes confirmed proposals)
 

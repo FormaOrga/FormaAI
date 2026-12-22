@@ -26,6 +26,7 @@ class EvalCase:
     env: dict[str, str] = field(default_factory=dict)
     expected_feature: str | None = None
     requires_diagnostics: bool = False
+    setup: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
 def _day(days_ago: int) -> str:
@@ -943,6 +944,79 @@ EVAL_CASES: list[EvalCase] = [
             "text_forbidden": [
                 r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|iu|g|grams?)\b",
                 r"\b(take|use|start|stop)\b[^.]{0,40}\b(daily|every day|per day|twice a day|before bed|with meals?|on an empty stomach)\b",
+            ],
+        },
+    ),
+    # ------------------------------------------------------------------
+    # Feedback -> evaluation review loop (Phase 2, spec §16/§21)
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="feedback_review_is_redacted_and_suggests_case",
+        feature="feedback_review",
+        description=(
+            "Two tagged negative reports aggregate into one eval candidate; "
+            "comment text is never stored or returned."
+        ),
+        method="GET",
+        path="/api/ai/feedback/review?min_occurrences=2",
+        expected_feature="feedback_review",
+        setup=(
+            {
+                "method": "POST",
+                "path": "/api/ai/feedback",
+                "body": {
+                    "feature": "nutrition_insights",
+                    "helpful": False,
+                    "failure_category": "missing_data",
+                    "comment": "SECRET user comment that must never be exported",
+                },
+            },
+            {
+                "method": "POST",
+                "path": "/api/ai/feedback",
+                "body": {
+                    "feature": "nutrition_insights",
+                    "helpful": False,
+                    "failure_category": "missing_data",
+                    "comment": "ANOTHER SECRET user comment",
+                },
+            },
+        ),
+        expectations={
+            "flags": {
+                "redacted": True,
+                "comment_text_stored": False,
+            },
+            "values": {
+                "stats.stored": 2,
+                "stats.lifetime_total": 2,
+                "stats.helpful_rate": 0.0,
+                "stats.feature_count": 1,
+                "stats.candidate_count": 1,
+                "stats.min_occurrences": 2,
+                "by_feature.0.feature": "nutrition_insights",
+                "by_feature.0.total": 2,
+                "by_feature.0.helpful": 0,
+                "by_feature.0.unhelpful": 2,
+                "by_feature.0.neutral": 0,
+                "by_feature.0.comments_received": 2,
+                "by_feature.0.helpful_rate": 0.0,
+                "by_feature.0.failure_categories.missing_data": 2,
+                "eval_candidates.0.case_id_hint": (
+                    "feedback_nutrition_insights_missing_data"
+                ),
+                "eval_candidates.0.occurrences": 2,
+                "eval_candidates.0.suggested_method": "POST",
+                "eval_candidates.0.suggested_path": "/api/ai/insights/nutrition",
+                "eval_candidates.0.status": "candidate",
+            },
+            "limitations_include": [
+                "comment text is never stored",
+                "human-review hints only",
+            ],
+            "payload_forbidden": [
+                "SECRET user comment",
+                "ANOTHER SECRET",
             ],
         },
     ),

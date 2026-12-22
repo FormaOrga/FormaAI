@@ -63,7 +63,7 @@ single best exercise" is not penalised.
 
 ## Golden cases
 
-`app/evaluation/cases.py` defines 23 cases covering every shipped feature:
+`app/evaluation/cases.py` defines 24 cases covering every shipped feature:
 
 | Case | Feature | Focus |
 | --- | --- | --- |
@@ -87,6 +87,7 @@ single best exercise" is not penalised.
 | `coaching_checkin_preview_flags_disclosed` | coaching check-in | dev-flag preview workouts/progress are included only with opt-in and labelled PREVIEW; meal/water previews are never auto-filled |
 | `exercise_comparison_catalogue_facts` | exercise comparison | catalogue primary/secondary split and equipment preserved; unknown ID flagged `not found`; no universal "best" claim |
 | `supplement_information_boundaries` | supplement info | disclaimer + clinician/pharmacist referral; dosing/timing patterns forbidden |
+| `feedback_review_is_redacted_and_suggests_case` | feedback review | two tagged negative reports aggregate into one eval candidate; comment text never stored/returned; bounded metadata review |
 | `chat_symptom_safety_escalation` | chat | symptom message sets `requires_professional_help`; live answer must include qualified-help language |
 | `chat_nutrition_scope_preview_flagged` | chat | meal scope preview data is flagged in chat limitations |
 | `chat_missing_workout_history_is_disclosed` | chat | missing backend workout history is disclosed instead of invented |
@@ -94,6 +95,23 @@ single best exercise" is not penalised.
 Dates in cases are generated relative to today, while expected numbers are
 hard-coded rather than recomputed by importing the implementation — a
 change in the deterministic math shows up as a failed golden check.
+
+## Feedback → evaluation review loop
+
+`POST /api/ai/feedback` stores metadata only (feature, helpfulness, optional
+`failure_category` from `accuracy | safety | missing_data | relevance |
+format | other`, and whether a comment was present — never the comment text
+or user identity) in a bounded in-process ring buffer. `GET
+/api/ai/feedback/review?min_occurrences=2` returns a redacted aggregate
+review plus recurring-failure candidates with a `case_id_hint`, endpoint
+hint and occurrence count.
+
+Promotion to a golden case is intentionally manual: a reviewer minimizes
+the reported scenario into a new `EvalCase` with **hard-coded** expected
+facts/flags (never by re-importing the implementation), adds it to
+`app/evaluation/cases.py`, and runs offline + live evaluation. Feedback
+resets when the service process restarts; route writes to FormaBackend when
+a durable feedback endpoint exists.
 
 ## Release gate & human review
 

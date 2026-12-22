@@ -81,10 +81,14 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   applied proposals (409), and returns only the selected changes in a
   `execution_payload` ready for FormaBackend. It never calls a model,
   never applies or stores anything, and always returns `applied: false`.
-- `POST /api/ai/feedback` — records user feedback in a bounded in-process
-  store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
-  loop.
-- `python -m app.evaluation` — spec §16 evaluation harness: 23 golden
+- `POST /api/ai/feedback` — records metadata-only user feedback (feature,
+  helpfulness, optional `failure_category`; comment text never stored) in a
+  bounded in-process store, reflected in `GET /health`.
+- `GET /api/ai/feedback/review` — redacted aggregate review plus recurring-
+  failure candidates (feature/category counts, case-id and endpoint hints)
+  for the Phase 2 feedback → evaluation review loop; no comment text or
+  user identifiers.
+- `python -m app.evaluation` — spec §16 evaluation harness: 24 golden
   cases across every shipped feature scored against a documented rubric
   (contract, deterministic accuracy, provenance, missing-data honesty,
   safety, observability, live model quality). Offline mode uses the mock

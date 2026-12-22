@@ -511,14 +511,37 @@ class SupplementInfoResponse(InsightEnvelope):
 
 
 class FeedbackRequest(BaseModel):
-    feature: str = Field(..., min_length=1)
+    feature: str = Field(..., min_length=1, max_length=80)
     helpful: bool | None = None
     comment: str | None = Field(default=None, max_length=2000)
+    failure_category: str | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            "Optional failure category (accuracy, safety, missing_data, "
+            "relevance, format, other); aggregated for the eval loop"
+        ),
+    )
 
 
 class FeedbackResponse(BaseModel):
     ok: bool
     count: int = Field(..., description="Stored feedback entries (bounded)")
+
+
+class FeedbackReviewResponse(BaseModel):
+    """Redacted aggregate review used to triage recurring failures into
+    golden cases. Never contains comment text or user identifiers."""
+
+    feature: Literal["feedback_review"]
+    generated_at: str
+    summary: str
+    redacted: bool
+    comment_text_stored: bool
+    stats: dict[str, Any] = Field(default_factory=dict)
+    by_feature: list[dict[str, Any]] = Field(default_factory=list)
+    eval_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
 
 
 class SkillInvocationRequest(BaseModel):

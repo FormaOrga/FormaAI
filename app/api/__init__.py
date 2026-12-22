@@ -13,6 +13,7 @@ Endpoints:
   POST /api/ai/training/plan-confirmation  validate selection -> backend payload (never applies)
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
+  GET  /api/ai/feedback/review    redacted aggregate review + eval candidates
   POST /api/ai/skills/run         invoke a registered agentic skill by name
 
 Auth: every ``/api/ai/*`` route requires a valid Forma-issued JWT unless
@@ -25,7 +26,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from app.auth import Identity, get_identity
 from app.context import FormaClient
@@ -49,6 +50,7 @@ from app.schemas import (
     ExerciseComparisonResponse,
     FeedbackRequest,
     FeedbackResponse,
+    FeedbackReviewResponse,
     HydrationInsightRequest,
     HydrationInsightResponse,
     NutritionInsightRequest,
@@ -527,8 +529,26 @@ async def feedback(
         feature=body.feature,
         helpful=body.helpful,
         comment=body.comment,
+        failure_category=body.failure_category,
     )
     return FeedbackResponse(ok=True, count=size)
+
+
+@router.get("/api/ai/feedback/review", response_model=FeedbackReviewResponse)
+async def feedback_review(
+    min_occurrences: int = Query(default=2, ge=1, le=50),
+    identity: Identity | None = Depends(get_identity),
+) -> FeedbackReviewResponse:
+    """Redacted feedback review for the Phase 2 eval loop.
+
+    Aggregates metadata only (feature, helpfulness, failure category) and
+    returns recurring-failure candidates as human-review hints for adding
+    golden cases. Comment text, user ids and free-form content are never
+    stored, logged, or returned.
+    """
+    return FeedbackReviewResponse(**feedback_sink.redacted_review(
+        min_occurrences=min_occurrences
+    ))
 
 
 @router.post("/api/ai/skills/run", response_model=SkillInvocationResponse)

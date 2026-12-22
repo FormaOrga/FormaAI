@@ -153,8 +153,12 @@ def run_evaluation(
     warnings: list[str] = []
 
     with _env_overrides(base_env):
+        from app.feedback import sink as feedback_sink
         from app.main import create_app
 
+        # Isolate the in-process feedback ring buffer so cases that seed
+        # feedback are reproducible across runs in the same process.
+        feedback_sink.reset()
         app = create_app()
         with TestClient(app) as client:
             health_resp = client.get("/health")
@@ -179,6 +183,18 @@ def run_evaluation(
                 with _env_overrides(case.env):
                     started = time.perf_counter()
                     try:
+                        for setup in case.setup:
+                            setup_resp = client.request(
+                                setup.get("method", "POST"),
+                                setup["path"],
+                                json=setup.get("body"),
+                            )
+                            if setup_resp.status_code >= 400:
+                                raise RuntimeError(
+                                    f"setup request failed with "
+                                    f"HTTP {setup_resp.status_code}: "
+                                    f"{setup_resp.text[:200]}"
+                                )
                         if case.body is not None:
                             response = client.request(
                                 case.method, case.path, json=case.body

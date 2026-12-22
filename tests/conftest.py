@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import settings as settings_module
+from app.feedback import sink as feedback_sink
 
 
 @pytest.fixture()
@@ -24,6 +25,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("FORMA_API_URL", "http://backend.invalid")
     monkeypatch.setenv("FORMA_DEV_SAMPLE_WORKOUTS", "false")
     monkeypatch.setenv("FORMA_DEV_SAMPLE_PROGRESS", "false")
+    feedback_sink.reset()
     for fn in (
         settings_module.get_settings,
         settings_module.get_forma_settings,
@@ -32,6 +34,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ):
         fn.cache_clear()
     yield
+    feedback_sink.reset()
     for fn in (
         settings_module.get_settings,
         settings_module.get_forma_settings,

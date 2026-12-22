@@ -154,9 +154,12 @@ detail (`exercises: [{exerciseId, exerciseName, order, totalVolume,
 bestSet, rpeMax}]`) unlocks muscle emphasis and top-exercise facts.
 
 `POST /api/ai/feedback` — feedback lives in a bounded in-process ring
-buffer (`app/feedback`) with metadata-only logs and a `/health` counter;
-the first Phase 2 step is routing it to a backend endpoint or eval
-dataset (spec §21).
+buffer (`app/feedback`) with metadata-only logs (feature, helpfulness,
+optional failure category, comment-present boolean — never comment text
+or user ids) and a `/health` counter. `GET /api/ai/feedback/review`
+returns a redacted aggregate review with recurring-failure candidates for
+manual promotion into golden eval cases; feedback resets on restart and
+writes can route to a backend endpoint when one exists (spec §21).
 
 ## Agentic actions: propose → confirm → backend executes
 
@@ -195,7 +198,7 @@ specified in [`docs/backend-integration.md`](docs/backend-integration.md).
 
 ## Evaluation harness (spec §16)
 
-`app/evaluation` is an offline-first harness with 23 golden cases covering
+`app/evaluation` is an offline-first harness with 24 golden cases covering
 every Phase 1/2 feature (`app/evaluation/cases.py`) and a documented
 rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
 

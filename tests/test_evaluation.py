@@ -173,6 +173,18 @@ def test_live_model_quality_check_skips_rejection_responses():
     assert check.status == "skip"
 
 
+def test_rubric_payload_forbidden_scans_entire_payload():
+    case = _case({"payload_forbidden": ["secret comment"]})
+    result = evaluate_case(
+        case,
+        status_code=200,
+        payload={"summary": "ok", "metadata": {"note": "contains secret comment"}},
+        provider_name="mock",
+    )
+    failed = _failed_names(result)
+    assert "payload_forbidden" in failed
+
+
 def test_get_path_and_values_equal_helpers():
     payload = {"facts": {"items": [{"x": 1.0000001}, {"x": None}]}}
     assert get_path(payload, "facts.items.0.x") == 1.0000001

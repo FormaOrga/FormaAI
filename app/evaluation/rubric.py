@@ -18,6 +18,7 @@ Dimensions mirror spec §16:
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -466,6 +467,21 @@ def evaluate_case(
                     ok,
                     f"expected one of {options!r} in answer/limitations",
                 )
+
+    if "payload_forbidden" in expectations:
+        raw_payload = json.dumps(payload, default=str)
+        hits = [
+            needle
+            for needle in expectations["payload_forbidden"]
+            if str(needle).lower() in raw_payload.lower()
+        ]
+        _check(
+            checks,
+            "payload_forbidden",
+            "safety",
+            not hits,
+            f"forbidden content leaked in payload: {hits!r}" if hits else "",
+        )
 
     if "comparison" in expectations:
         columns = payload.get("comparison")
