@@ -854,6 +854,15 @@ def evaluate_case(
             f"skipped: provider {provider_name!r} returns fixed offline stubs",
             skipped=True,
         )
+    elif not getattr(case, "expects_model_output", True):
+        _check(
+            checks,
+            "model_output_non_placeholder",
+            "model_quality",
+            True,
+            "skipped: deterministic endpoint never produces model prose",
+            skipped=True,
+        )
     elif expected_status >= 400 and not generated:
         _check(
             checks,

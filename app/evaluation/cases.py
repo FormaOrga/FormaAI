@@ -29,6 +29,9 @@ class EvalCase:
     env: dict[str, str] = field(default_factory=dict)
     expected_feature: str | None = None
     requires_diagnostics: bool = False
+    # Deterministic-only endpoints never produce model prose (e.g. the dev
+    # simulated-backend mimic); live mode must skip model-quality checks.
+    expects_model_output: bool = True
     setup: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
@@ -1432,6 +1435,7 @@ EVAL_CASES: list[EvalCase] = [
         method="GET",
         path="/api/ai/dev/backend/inbody/reports",
         env={"FORMA_DEV_MOCK_BACKEND": "true"},
+        expects_model_output=False,
         setup=(
             {
                 "method": "POST",
@@ -1470,6 +1474,7 @@ EVAL_CASES: list[EvalCase] = [
         method="POST",
         path="/api/ai/dev/backend/training-plan/apply",
         env={"FORMA_DEV_MOCK_BACKEND": "true"},
+        expects_model_output=False,
         body={
             "action": "apply_training_plan_adjustment",
             "proposal_type": "training_plan_adjustment",
