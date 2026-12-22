@@ -98,6 +98,7 @@ class Feature(str, Enum):
     NUTRITION_INSIGHTS = "nutrition_insights"  # Phase 1 (deterministic + interpretation)
     HYDRATION_INSIGHTS = "hydration_insights"  # Phase 1 (deterministic + interpretation)
     PROGRESS_INSIGHTS = "progress_insights"  # Phase 2 slice (deterministic + interpretation)
+    COACHING_CHECK_IN = "coaching_check_in"  # Phase 2 optional coaching workflow
     SUPPLEMENT_INFORMATION = "supplement_information"  # spec §9 (general info only)
     TRAINING_PLAN_SUGGESTION = "training_plan_suggestion"  # Phase 2 user-confirmed proposal
 
@@ -343,6 +344,44 @@ class ProgressInsightRequest(BaseModel):
 
 class ProgressInsightResponse(InsightEnvelope):
     feature: Literal["progress_insights"]
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class CoachingCheckInRequest(BaseModel):
+    """Optional cross-domain coaching check-in (spec §2, §17 Phase 2).
+
+    Proactive coaching is opt-in: ``opted_in`` must be true (the user
+    enabled check-ins in the app). Omitting a domain means "read it from
+    the backend when available" — missing endpoints simply reduce coverage
+    rather than fabricating logs. Meal/water preview samples are not
+    auto-filled here, so a check-in never mixes synthetic logs into a
+    multi-domain assessment unless a dev flag explicitly supplies workouts
+    or measurements.
+    """
+
+    days: int = Field(default=7, ge=7, le=28)
+    opted_in: bool = Field(
+        default=False,
+        description="User enabled optional coaching check-ins in the app",
+    )
+    question: str | None = Field(default=None, max_length=1000)
+    context: UserContext | None = Field(
+        default=None,
+        description="Client-supplied goal/equipment until GET /api/users/me exists",
+    )
+    workouts: list[WorkoutSummary] | None = None
+    meals: list[MealEntry] | None = None
+    hydration: list[WaterEntry] | None = None
+    progress: list[ProgressEntry] | None = None
+    protein_target_g: float | None = Field(default=None, gt=0)
+    calories_target_kcal: float | None = Field(default=None, gt=0)
+    hydration_target_ml: float | None = Field(default=None, gt=0)
+
+
+class CoachingCheckInResponse(InsightEnvelope):
+    feature: Literal["coaching_check_in"]
+    enabled: bool = True
+    requires_professional_help: bool = False
     facts: dict[str, Any] = Field(default_factory=dict)
 
 

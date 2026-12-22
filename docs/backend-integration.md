@@ -87,7 +87,8 @@ controller action yet (`GET /workouts/{id}` only returns one session).
   max(reps × weight)`, `rpeMax = max(RPE)`. Without it, workout review can
   still show session counts/sets/duration.
 - Unblocks: `POST /api/ai/insights/workouts`, `POST /api/ai/training/plan-suggestion`,
-  chat `scope.recent_workouts`, and the `training_plan_suggestion` skill.
+  `POST /api/ai/coaching/check-in` (training domain), chat
+  `scope.recent_workouts`, and the `training_plan_suggestion` skill.
 - Dev fallback today: `FORMA_DEV_SAMPLE_WORKOUTS=true` (flagged PREVIEW).
 
 ### P0 — `GET /api/exercises` (exercise comparison, muscle emphasis)
@@ -167,8 +168,8 @@ Entities `Meal` / `MealFoodItem` / `FoodItem` exist; no controller.
   ```
 - `FoodItem` values are per 100 g; `type` may be the numeric `MealType`
   enum (0–3) or a string (`"Breakfast"`, `"Lunch"`, `"Dinner"`, `"Snack"`).
-- Unblocks: `POST /api/ai/insights/nutrition` live data + chat
-  `scope.nutrition`.
+- Unblocks: `POST /api/ai/insights/nutrition` live data, coaching check-in
+  nutrition domain (no preview fallback there) + chat `scope.nutrition`.
 
 ### P1 — `GET /api/hydration` (hydration insights, chat hydration scope)
 
@@ -182,8 +183,8 @@ Entity `WaterIntake` exists; no controller.
     ]
   }
   ```
-- Unblocks: `POST /api/ai/insights/hydration` live data + chat
-  `scope.hydration`.
+- Unblocks: `POST /api/ai/insights/hydration` live data, coaching check-in
+  hydration domain (no preview fallback there) + chat `scope.hydration`.
 
 ### P2 — `GET /api/progress` (progress insights, chat progress scope)
 
@@ -202,8 +203,8 @@ current value, not dated history). New entity + endpoint proposed:
     ]
   }
   ```
-- Unblocks: `POST /api/ai/insights/progress` live data + chat
-  `scope.progress`.
+- Unblocks: `POST /api/ai/insights/progress` live data, coaching check-in
+  progress domain + chat `scope.progress`.
 - Dev fallback today: `FORMA_DEV_SAMPLE_PROGRESS=true` (flagged PREVIEW).
 
 ### P3 — feedback sink (optional)
@@ -215,9 +216,10 @@ for any user-facing feature yet.
 
 ## 3. What already works without backend changes
 
-- Chat, exercise comparison, nutrition/hydration/workout/progress insights
-  and supplement info all run with zero keys (mock provider) and zero
-  backend availability (graceful `limitations` notes).
+- Chat, exercise comparison, nutrition/hydration/workout/progress insights,
+  optional coaching check-ins, training-plan proposals and supplement info
+  all run with zero keys (mock provider) and zero backend availability
+  (graceful `limitations` notes).
 - Client-supplied payloads work today for every insight endpoint (and chat
   `context`, nutrition/hydration meals/entries, workouts, progress
   `entries`, exercise catalogue via `payload.exercises` skill).

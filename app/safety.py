@@ -15,6 +15,7 @@ step from spec §16.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from app.settings import get_safety_settings
@@ -72,11 +73,13 @@ _FORBIDDEN_CLAIMS = (
 def postprocess(answer: str) -> SafetyCheck:
     """Downgrade overreaching claims in the model answer."""
     check = SafetyCheck(answer=answer)
-    lowered = answer.lower()
     for claim, replacement in _FORBIDDEN_CLAIMS:
-        if claim in lowered:
+        updated = re.sub(
+            re.escape(claim), lambda _m, r=replacement: r, answer, flags=re.IGNORECASE
+        )
+        if updated != answer:
             check.modified = True
-            answer = answer.replace(claim, replacement)
+            answer = updated
             check.notes.append(f"Replaced an overreaching claim ({claim!r}).")
     check.answer = answer
     return check

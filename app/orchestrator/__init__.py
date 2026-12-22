@@ -30,12 +30,14 @@ from app.nutrition import (
     hydration_facts,
     nutrition_facts,
 )
+from app.coaching import build_coaching_facts
 from app.progress import progress_facts
 from app.safety import SafetyCheck, ensure_token_budget, postprocess, scan_user_message
 from app.workouts import workout_review_facts
 from app.schemas import (
     AIMessage,
     ChatResponse,
+    CoachingCheckInResponse,
     HydrationInsightResponse,
     Exercise,
     ExerciseColumn,
@@ -835,6 +837,285 @@ class Orchestrator:
             limitations=limitations,
             source_record_ids=[e.id for e in entries if e.id],
             generated_at=_now_iso(),
+            diagnostics=_diagnostics(self, res),
+            facts=facts,
+        )
+
+    # ------------------------------------------------------------------
+    # Optional cross-domain coaching check-in (spec §2, §17 Phase 2)
+    # ------------------------------------------------------------------
+    async def coaching_check_in(
+        self,
+        *,
+        opted_in: bool,
+        days: int,
+        workouts: list[WorkoutSummary],
+        exercises: list[Exercise],
+        meals: list[MealEntry],
+        hydration: list[WaterEntry],
+        progress: list[ProgressEntry],
+        question: str | None = None,
+        user: UserContext | None = None,
+        protein_target_g: float | None = None,
+        calories_target_kcal: float | None = None,
+        hydration_target_ml: float | None = None,
+        preview_domains: list[str] | None = None,
+        context_limitations: list[str] | None = None,
+    ) -> CoachingCheckInResponse:
+        """Opt-in, evidence-gated cross-domain check-in.
+
+        Facts and evidence sufficiency come from ``app.coaching``; the model
+        only interprets them. When the user has not opted in, no data is
+        evaluated and no model is called. When evidence is too thin, the
+        response is an honest deterministic gap report with no model call.
+        """
+        safety = scan_user_message(question or "")
+
+        if not opted_in:
+            limitations = [
+                "Coaching check-ins are opt-in; no user data was retrieved "
+                "or evaluated while disabled."
+            ]
+            if safety.requires_professional_help:
+                limitations.append(
+                    "Your message mentions symptoms or a health concern; "
+                    "seek qualified professional help if they are new or "
+                    "concerning."
+                )
+            return CoachingCheckInResponse(
+                feature="coaching_check_in",
+                summary=(
+                    "Coaching check-ins are disabled. Enable optional "
+                    "check-ins in the app to get a data-grounded summary "
+                    "from your recent Forma logs."
+                ),
+                observations=[],
+                recommendations=[],
+                limitations=limitations,
+                source_record_ids=[],
+                generated_at=_now_iso(),
+                requires_user_confirmation=False,
+                requires_professional_help=safety.requires_professional_help,
+                enabled=False,
+                facts={"opted_in": False},
+            )
+
+        volumes = {
+            e.id.lower(): {
+                i.muscle: i.percentage_contribution for i in e.muscle_involvements
+            }
+            for e in exercises
+        }
+        facts = build_coaching_facts(
+            days=days,
+            workouts=workouts,
+            exercise_muscle_volumes=volumes,
+            meals=meals,
+            hydration=hydration,
+            progress=progress,
+            protein_target_g=protein_target_g,
+            calories_target_kcal=calories_target_kcal,
+            hydration_target_ml=hydration_target_ml,
+            goal=user.goal if user is not None else None,
+            preview_domains=preview_domains,
+        )
+        source_ids = (
+            [w.id for w in workouts if w.id]
+            + [m.id for m in meals if m.id]
+            + [w.id for w in hydration if w.id]
+            + [p.id for p in progress if p.id]
+        )
+
+        limitations: list[str] = []
+
+        def add_limitation(text: str) -> None:
+            if text and text not in limitations:
+                limitations.append(text)
+
+        for note in context_limitations or []:
+            add_limitation(note)
+
+        if facts["preview_domains"] and not any(
+            "PREVIEW" in n.upper() for n in limitations
+        ):
+            add_limitation(
+                "Some check-in data comes from PREVIEW sample data ("
+                + ", ".join(facts["preview_domains"])
+                + "), not the user's real records; interpretations are "
+                "illustrative only."
+            )
+
+        missing = set(facts["missing_domains"])
+        if "workouts" in missing and not any(
+            "workout" in n.lower() for n in limitations
+        ):
+            add_limitation(
+                f"No workouts were logged in the last {days} day(s); "
+                "training facts are not included."
+            )
+        if "nutrition" in missing:
+            add_limitation(
+                f"No meal logs with nutrition data were available in the "
+                f"last {days} day(s) (none were supplied and the backend "
+                "endpoint may not be available yet); nutrition facts are "
+                "not included."
+            )
+        if "hydration" in missing:
+            add_limitation(
+                f"No water intake was logged in the last {days} day(s) "
+                "(none was supplied and the backend endpoint may not be "
+                "available yet); hydration facts are not included."
+            )
+        if "progress" in missing and not any(
+            "progress" in n.lower() for n in limitations
+        ):
+            add_limitation(
+                f"No progress measurements were logged in the last {days} "
+                "day(s); measurement trend facts are not included."
+            )
+        if "training" in facts and facts.get("goal") is None:
+            add_limitation(
+                "No training goal was supplied; training guidance is general "
+                "and may need tailoring to your plan and preferences."
+            )
+        add_limitation(
+            "Not medical advice. This check-in summarizes logged or supplied "
+            "data and general guidance only; stop and seek qualified "
+            "professional help if you notice pain, dizziness, or other "
+            "concerning symptoms."
+        )
+        if safety.requires_professional_help:
+            add_limitation(
+                "Your message mentions symptoms or a health concern; this "
+                "check-in should not replace qualified professional care."
+            )
+
+        if not facts["evidence_sufficient"]:
+            available = facts["data_coverage"]
+            if available:
+                summary = (
+                    "Not enough recent evidence is available for a full "
+                    f"coaching check-in in the last {days} day(s): usable "
+                    f"data covers {', '.join(available)}, but it is too thin "
+                    "to draw broad conclusions."
+                )
+            else:
+                summary = (
+                    "No usable logs are available for a coaching check-in in "
+                    f"the last {days} day(s); no conclusions were drawn."
+                )
+            return CoachingCheckInResponse(
+                feature="coaching_check_in",
+                summary=summary,
+                observations=[
+                    str(s["statement"])
+                    for s in facts.get("signals", [])
+                    if s.get("statement")
+                ],
+                recommendations=[
+                    "Keep logging workouts, meals, water, or measurements in "
+                    "the app to build enough evidence for a cross-domain "
+                    "check-in."
+                ],
+                limitations=limitations,
+                source_record_ids=source_ids,
+                generated_at=_now_iso(),
+                requires_user_confirmation=False,
+                requires_professional_help=safety.requires_professional_help,
+                enabled=True,
+                facts=facts,
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "observations": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["summary"],
+        }
+        safety_line = (
+            "SAFETY: The user's message mentions symptoms or risky behavior. "
+            "Before any coaching advice, tell them to pause and seek "
+            "qualified professional help (doctor/physiotherapist) if "
+            "symptoms persist or are concerning."
+            if safety.requires_professional_help
+            else ""
+        )
+        prompt = self._insight_prompt(
+            feature="coaching check-in",
+            computed_facts=facts,
+            extra_lines=[
+                f"Window: last {days} day(s).",
+                (
+                    "Enabled domains: "
+                    + (", ".join(facts["data_coverage"]) or "none")
+                    + "; unavailable domains: "
+                    + (", ".join(facts["missing_domains"]) or "none")
+                    + "."
+                ),
+                _goal_line(user),
+                (f"User question: {question}" if question else ""),
+                safety_line,
+            ],
+            task=(
+                "Interpret these PRE-COMPUTED cross-domain coaching facts. "
+                "The numbers are authoritative — never recompute, correct, or "
+                "invent any value. Only discuss domains listed in "
+                "data_coverage; for missing_domains say the data is not "
+                "available rather than inventing logs. Use `signals` as "
+                "candidate focus areas and surface only the most useful 1-3 "
+                "as optional next steps; if evidence is thin or mixed, say "
+                "so. Keep language neutral and non-shaming; do not diagnose, "
+                "prescribe diets, set body-weight targets, give exact "
+                "calorie/macro prescriptions, or encourage training through "
+                "pain. The user remains in control of their plan."
+            ),
+        )
+        res = await self._call(
+            ProviderRequest(
+                system=SYSTEM_BASE
+                + "\nTask: optional coaching check-in. Output strict JSON "
+                  "matching the provided schema.",
+                messages=[{"role": "user", "content": prompt}],
+                response_schema=schema,
+            )
+        )
+        ensure_token_budget(res.input_tokens, res.output_tokens)
+        parsed = safe_json_parse(res.text) or {}
+
+        def _clean(value: Any) -> str:
+            return postprocess(str(value or "")).answer.strip()
+
+        summary = _clean(parsed.get("summary", ""))
+        observations = [
+            c
+            for c in (_clean(v) for v in _as_str_list(parsed.get("observations")))
+            if c
+        ]
+        recommendations = [
+            c
+            for c in (_clean(v) for v in _as_str_list(parsed.get("recommendations")))
+            if c
+        ]
+        if not summary:
+            summary = (
+                "Coaching check-in across "
+                + ", ".join(facts["data_coverage"])
+                + f" for the last {days} day(s); see `facts`."
+            )
+        return CoachingCheckInResponse(
+            feature="coaching_check_in",
+            summary=summary,
+            observations=observations,
+            recommendations=recommendations,
+            limitations=limitations,
+            source_record_ids=source_ids,
+            generated_at=_now_iso(),
+            requires_user_confirmation=False,
+            requires_professional_help=safety.requires_professional_help,
+            enabled=True,
             diagnostics=_diagnostics(self, res),
             facts=facts,
         )

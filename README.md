@@ -49,6 +49,15 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   entries, or — with `FORMA_DEV_SAMPLE_PROGRESS=true` (dev/demo only) —
   clearly-flagged preview measurements until a backend `GET /api/progress`
   exists.
+- `POST /api/ai/coaching/check-in` — optional, opt-in cross-domain
+  coaching check-in (Phase 2, spec §2/§17): returns only when the user has
+  enabled check-ins (`opted_in: true`) and the code-computed evidence is
+  sufficient. Facts reuse the workout/nutrition/hydration/progress math
+  (`app/coaching.py`); omitted domains are read from the backend when
+  available, missing endpoints reduce coverage instead of fabricating logs,
+  and meal/water preview samples are never auto-filled. Dev preview
+  workouts/progress remain flag-gated and always labelled PREVIEW. With
+  `opted_in: false` or thin data, no model call is made.
 - `POST /api/ai/supplements/info` — general, evidence-aware supplement
   information (spec §9) for user-stated names and an optional question:
   no doses, schedules, stacking advice, diagnosis, or personal medical
@@ -67,7 +76,7 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 - `POST /api/ai/feedback` — records user feedback in a bounded in-process
   store (spec Phase 1); shows up in `GET /health` for the Phase 2 eval
   loop.
-- `python -m app.evaluation` — spec §16 evaluation harness: 15 golden
+- `python -m app.evaluation` — spec §16 evaluation harness: 19 golden
   cases across every shipped feature scored against a documented rubric
   (contract, deterministic accuracy, provenance, missing-data honesty,
   safety, observability, live model quality). Offline mode uses the mock
@@ -161,6 +170,7 @@ app/
   nutrition.py    all nutrition/hydration math + offline sample data
   workouts.py     workout review math + dev-only preview workout sample
   progress.py     measurement trend math + dev-only preview sample
+  coaching.py     cross-domain check-in facts, coverage, evidence gating, signals
   plans.py        typed, user-confirmed training-plan proposal rules
   evaluation/     spec §16 golden cases, rubric, runner + CLI scorecard
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
@@ -174,7 +184,8 @@ docs/backend-integration.md  handoff checklist for the .NET backend
 ## Roadmap (per spec)
 
 - **Phase 2** — personalized insights + user-confirmed suggestions:
-  workout review, progress trends, and typed training-plan proposals
+  workout review, progress trends, optional opt-in coaching check-ins,
+  and typed training-plan proposals
   (endpoints shipped against the planned `GET /workouts` and
   `GET /progress` contracts; demo them now with
   `FORMA_DEV_SAMPLE_WORKOUTS=true` / `FORMA_DEV_SAMPLE_PROGRESS=true`

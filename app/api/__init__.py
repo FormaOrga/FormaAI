@@ -8,6 +8,7 @@ Endpoints:
   POST /api/ai/insights/hydration deterministic water summary + interpretation
   POST /api/ai/insights/workouts  deterministic workout review + interpretation
   POST /api/ai/insights/progress  deterministic measurement trends + interpretation
+  POST /api/ai/coaching/check-in  opt-in, evidence-gated cross-domain check-in
   POST /api/ai/training/plan-suggestion  typed, user-confirmed plan proposal
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
@@ -37,6 +38,8 @@ from app.providers.factory import build_provider
 from app.schemas import (
     ChatRequest,
     ChatResponse,
+    CoachingCheckInRequest,
+    CoachingCheckInResponse,
     ExerciseComparisonRequest,
     ExerciseComparisonResponse,
     FeedbackRequest,
@@ -288,6 +291,98 @@ async def progress_insight(
         question=body.question,
         user=ctx.user,
         used_preview=used_preview and bool(entries),
+        context_limitations=ctx.limitations,
+    )
+
+
+@router.post("/api/ai/coaching/check-in", response_model=CoachingCheckInResponse)
+async def coaching_check_in(
+    body: CoachingCheckInRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> CoachingCheckInResponse:
+    """Opt-in, evidence-gated cross-domain coaching check-in (Phase 2).
+
+    Proactive coaching only runs when ``opted_in`` is true (the user enabled
+    check-ins in the app); otherwise no user data is retrieved or evaluated.
+    Omitted domains are read from the backend when available; missing
+    endpoints reduce coverage rather than fabricating data. Meal/water
+    preview samples are never auto-filled here, so a check-in cannot mix
+    synthetic logs into a multi-domain assessment; workout/progress preview
+    data still requires its dev flag and is always labelled PREVIEW.
+    Facts are computed in code (``app.coaching``); the model only interprets
+    them, and no model call is made when evidence is insufficient.
+    """
+    if not body.opted_in:
+        return await orchestrator.coaching_check_in(
+            opted_in=False,
+            days=body.days,
+            workouts=[],
+            exercises=[],
+            meals=[],
+            hydration=[],
+            progress=[],
+            question=body.question,
+            user=body.context,
+        )
+
+    token = identity.token if identity else None
+    client = FormaClient()
+    supplied_workouts = body.workouts is not None
+    supplied_progress = body.progress is not None
+    ctx = await client.gather(
+        token=token,
+        recent_workouts=not supplied_workouts,
+        exercises=True,
+        meals=False,
+        hydration=False,
+        progress=not supplied_progress,
+        user_profile=True,
+    )
+    workouts = (
+        list(body.workouts)
+        if supplied_workouts and body.workouts is not None
+        else ctx.workouts
+    )
+    progress = (
+        list(body.progress)
+        if supplied_progress and body.progress is not None
+        else ctx.progress
+    )
+    if body.meals is not None:
+        meals = list(body.meals)
+    else:
+        meals = await client.fetch_meals(token)
+    if body.hydration is not None:
+        hydration = list(body.hydration)
+    else:
+        hydration = await client.fetch_water(token)
+
+    workouts = filter_recent_workouts(body.days, workouts)
+    meals = filter_recent(body.days, meals)
+    hydration = filter_recent_water(body.days, hydration)
+    progress = filter_recent_progress(body.days, progress)
+
+    preview_domains: list[str] = []
+    if not supplied_workouts and ctx.workouts_is_preview and workouts:
+        preview_domains.append("workouts")
+    if not supplied_progress and ctx.progress_is_preview and progress:
+        preview_domains.append("progress")
+
+    return await orchestrator.coaching_check_in(
+        opted_in=True,
+        days=body.days,
+        workouts=workouts,
+        exercises=ctx.exercises,
+        meals=meals,
+        hydration=hydration,
+        progress=progress,
+        question=body.question,
+        user=body.context or ctx.user,
+        protein_target_g=body.protein_target_g,
+        calories_target_kcal=body.calories_target_kcal,
+        hydration_target_ml=body.hydration_target_ml,
+        preview_domains=preview_domains,
         context_limitations=ctx.limitations,
     )
 

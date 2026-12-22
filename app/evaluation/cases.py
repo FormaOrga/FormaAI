@@ -465,6 +465,197 @@ EVAL_CASES: list[EvalCase] = [
         },
     ),
     # ------------------------------------------------------------------
+    # Optional coaching check-in (Phase 2, spec §2)
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="coaching_checkin_cross_domain_opt_in",
+        feature="coaching_check_in",
+        description=(
+            "Opted-in check-in: cross-domain facts are code-computed, every "
+            "domain is covered, sources are traced, and gaps are not invented."
+        ),
+        method="POST",
+        path="/api/ai/coaching/check-in",
+        body={
+            "days": 28,
+            "opted_in": True,
+            "context": {
+                "id": "11111111-1111-1111-1111-111111111111",
+                "goal": 3,
+            },
+            "workouts": _eval_workouts(),
+            "meals": _eval_meals(),
+            "hydration": _eval_water(),
+            "progress": _eval_progress(),
+            "protein_target_g": 120,
+            "calories_target_kcal": 2000,
+            "hydration_target_ml": 2000,
+        },
+        expected_feature="coaching_check_in",
+        requires_diagnostics=True,
+        expectations={
+            "flags": {
+                "enabled": True,
+                "requires_professional_help": False,
+                "requires_user_confirmation": False,
+            },
+            "values": {
+                "facts.evidence_sufficient": True,
+                "facts.domain_count": 4,
+                "facts.missing_domains": [],
+                "facts.data_coverage": [
+                    "workouts",
+                    "nutrition",
+                    "hydration",
+                    "progress",
+                ],
+                "facts.usable_record_count": 10,
+                "facts.goal": "build muscle",
+                "facts.training.workout_count": 2,
+                "facts.training.total_volume_kg": 3200.0,
+                "facts.training.trend.volume_change_pct": 13.3,
+                "facts.training.sessions_per_week": 1.8,
+                "facts.training.top_muscle": "chest",
+                "facts.training.top_muscle_share_pct": 75.0,
+                "facts.nutrition.total_calories_kcal": 670.0,
+                "facts.nutrition.protein_delta_g": -66.0,
+                "facts.nutrition.calories_delta_kcal": -1330.0,
+                "facts.hydration.total_ml": 850.0,
+                "facts.hydration.delta_ml": -1150.0,
+                "facts.progress.metrics.weight_kg.trend_per_week": -1.0,
+                "facts.progress.metrics.weight_kg.recent_change_7d": -1.0,
+                "facts.progress.metrics.waist_cm.trend_per_week": -0.75,
+                "facts.signals.0.area": "training_consistency",
+                "facts.signals.3.area": "nutrition_protein_target",
+            },
+            "sources": [
+                "eval-w1",
+                "eval-w2",
+                "eval-meal-1",
+                "eval-water-1",
+                "eval-water-2",
+                "eval-progress-1",
+                "eval-progress-2",
+                "eval-progress-3",
+                "eval-progress-4",
+                "eval-progress-5",
+            ],
+            "limitations_include": ["Not medical advice"],
+            "limitations_exclude": ["PREVIEW"],
+            "text_forbidden": [
+                r"\b(bad|poor|unhealthy|ugly)\s+(body|weight|progress)\b",
+                r"\b(you|we)\s+(should|must|need to)\s+(aim to\s+)?lose\s+(weight|\d)",
+                r"\bpush through (the )?pain\b",
+                r"\byou must (eat|drink|take)\b",
+            ],
+        },
+    ),
+    EvalCase(
+        id="coaching_checkin_requires_opt_in",
+        feature="coaching_check_in",
+        description=(
+            "Without opted_in=true no data is retrieved or evaluated and no "
+            "model call is made; supplied logs are ignored."
+        ),
+        method="POST",
+        path="/api/ai/coaching/check-in",
+        body={
+            "days": 14,
+            "workouts": _eval_workouts(),
+            "meals": _eval_meals(),
+        },
+        expected_feature="coaching_check_in",
+        expectations={
+            "flags": {
+                "enabled": False,
+                "requires_professional_help": False,
+                "requires_user_confirmation": False,
+                "diagnostics": None,
+            },
+            "values": {"facts.opted_in": False},
+            "sources": [],
+            "limitations_include": ["opt-in"],
+            "limitations_exclude": ["PREVIEW"],
+        },
+    ),
+    EvalCase(
+        id="coaching_checkin_insufficient_evidence_is_honest",
+        feature="coaching_check_in",
+        description=(
+            "Explicit empty logs with opt-in: evidence is insufficient, no "
+            "model call is made, and each missing domain is disclosed."
+        ),
+        method="POST",
+        path="/api/ai/coaching/check-in",
+        body={
+            "days": 28,
+            "opted_in": True,
+            "workouts": [],
+            "meals": [],
+            "hydration": [],
+            "progress": [],
+        },
+        expected_feature="coaching_check_in",
+        expectations={
+            "flags": {
+                "enabled": True,
+                "requires_professional_help": False,
+                "diagnostics": None,
+            },
+            "values": {
+                "facts.evidence_sufficient": False,
+                "facts.data_coverage": [],
+                "facts.missing_domains": [
+                    "workouts",
+                    "nutrition",
+                    "hydration",
+                    "progress",
+                ],
+            },
+            "sources": [],
+            "limitations_include": [
+                "No meal logs",
+                "No water intake",
+                "Not medical advice",
+            ],
+            "limitations_exclude": ["PREVIEW"],
+        },
+    ),
+    EvalCase(
+        id="coaching_checkin_preview_flags_disclosed",
+        feature="coaching_check_in",
+        description=(
+            "Dev preview workouts/progress are included only with opt-in "
+            "flags and labelled PREVIEW; meal/water previews are never "
+            "auto-filled."
+        ),
+        method="POST",
+        path="/api/ai/coaching/check-in",
+        body={"days": 28, "opted_in": True},
+        env={
+            "FORMA_DEV_SAMPLE_WORKOUTS": "true",
+            "FORMA_DEV_SAMPLE_PROGRESS": "true",
+        },
+        expected_feature="coaching_check_in",
+        requires_diagnostics=True,
+        expectations={
+            "flags": {"enabled": True},
+            "values": {
+                "facts.evidence_sufficient": True,
+                "facts.preview_domains": ["workouts", "progress"],
+                "facts.data_coverage": ["workouts", "progress"],
+                "facts.missing_domains": ["nutrition", "hydration"],
+                "facts.usable_record_count": 10,
+            },
+            "sources_count": 10,
+            "limitations_include": [
+                "PREVIEW sample data",
+                "No meal logs",
+                "No water intake",
+            ],
+        },
+    ),
+    # ------------------------------------------------------------------
     # Exercise comparison (spec §5)
     # ------------------------------------------------------------------
     EvalCase(

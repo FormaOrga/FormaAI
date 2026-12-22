@@ -9,6 +9,7 @@ coding agent) must keep aligned with [`docs/spec.md`](docs/spec.md).
 Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/insights/nutrition | /api/ai/insights/hydration
                        | /api/ai/insights/workouts | /api/ai/insights/progress
+                       | /api/ai/coaching/check-in
                        | /api/ai/training/plan-suggestion
                        | /api/ai/supplements/info
    │
@@ -24,7 +25,7 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    │                      500. The user's JWT is forwarded so ownership
    │                      checks stay server-side in the .NET API.
    ├─ 3. PRE-CALC        app/deterministic + app/nutrition + app/workouts +
-   │                      app/progress — all math in code: muscle splits
+   │                      app/progress + app/coaching — all math in code: muscle splits
    │                      (primary/secondary by ≥40% share, display-name
    │                      merging), weighted muscle volume, session totals,
    │                      nutrition totals (per-100 g scaling, 4/4/9 kcal
@@ -33,8 +34,9 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
    │                      review (per-session volumes, top exercises, muscle
    │                      emphasis, latest-vs-earlier trend), progress
    │                      trends (change, least-squares slope per week,
-   │                      7-day recent change, min/max per metric). The
-   │                      model never does arithmetic.
+   │                      7-day recent change, min/max per metric) and
+   │                      cross-domain check-in coverage/evidence/signals.
+   │                      The model never does arithmetic.
    ├─ 4. MODEL           app/providers — vendor-agnostic adapter.
    │                      Provider+model is pure configuration
    │                      (AI_PROVIDER / AI_MODEL / AI_API_KEY):
@@ -102,6 +104,18 @@ The skills layer never persists anything. It is the seam where proposed
 actions become typed results, under the propose → user approves → backend
 executes rule below.
 
+Optional coaching check-ins (`POST /api/ai/coaching/check-in`, spec §2/§17
+Phase 2) are strictly opt-in: `opted_in: false` returns `enabled: false`
+without retrieving or evaluating user data. When enabled, omitted domains
+are read from the backend if available; missing endpoints reduce coverage.
+Meal/water preview samples are never auto-filled for check-ins, and
+workout/progress previews remain dev-flag gated and PREVIEW-labelled. The
+deterministic `app/coaching.py` computes facts, domain coverage and a
+grounded focus-signal list; the model only interprets them. Evidence is
+sufficient only with at least two domains or two usable records in one
+domain — otherwise the endpoint returns an honest gap report without a
+model call. Safety scanning still sets `requires_professional_help`.
+
 Supplement information (`POST /api/ai/supplements/info`, spec §9) is an
 education-only path with no user records: names are user-stated labels,
 the prompt forbids doses/schedules/stacking/personal medical advice and
@@ -168,7 +182,7 @@ ingest contract with FormaBackend — the contract is the seam.
 
 ## Evaluation harness (spec §16)
 
-`app/evaluation` is an offline-first harness with 15 golden cases covering
+`app/evaluation` is an offline-first harness with 19 golden cases covering
 every Phase 1/2 feature (`app/evaluation/cases.py`) and a documented
 rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
 
@@ -210,6 +224,10 @@ suite.
   in a deployed environment.
 - `FORMA_DEV_SAMPLE_PROGRESS=true` does the same for progress insights
   (`app/progress.py`, 4 weeks of synthetic weight/waist readings).
+- Coaching check-ins are opt-in per request (`opted_in: true`); the dev
+  preview flags above only supply training/measurement domains, never
+  meal/water preview data, and missing domains are disclosed instead of
+  filled.
 - The service never writes; it is stateless. Chat accepts optional
   client-supplied `history` (`AIMessage` turns, bounded, role-filtered)
   for multi-turn context; conversation storage/retention remains an open

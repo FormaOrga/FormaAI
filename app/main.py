@@ -23,8 +23,9 @@ def create_app() -> FastAPI:
         version=__version__,
         description=(
             "AI layer for the Forma fitness application: grounded assistant, "
-            "exercise comparison, and (planned) insights. See docs/spec.md "
-            "for the product & technical specification."
+            "exercise comparison, deterministic insights, optional coaching "
+            "check-ins, and user-confirmed proposals. See docs/spec.md for "
+            "the product & technical specification."
         ),
     )
 
