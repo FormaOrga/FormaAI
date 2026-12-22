@@ -14,6 +14,10 @@ Endpoints:
   POST /api/ai/inbody/analyze     Phase 3 prototype: image preflight + vision extraction (never saves)
   POST /api/ai/inbody/confirm     validate selected/corrected fields -> backend payload (never saves)
   POST /api/ai/inbody/compare     deterministic comparison of confirmed dated reports
+  POST /api/ai/dev/backend/inbody/reports     DEV ONLY: simulated InBody save
+  GET  /api/ai/dev/backend/inbody/reports     DEV ONLY: simulated InBody list
+  DELETE /api/ai/dev/backend/inbody/reports/{id}  DEV ONLY: simulated InBody delete
+  POST /api/ai/dev/backend/training-plan/apply  DEV ONLY: simulated plan apply
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   GET  /api/ai/feedback/review    redacted aggregate review + eval candidates
@@ -31,8 +35,16 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from app.auth import Identity, get_identity
+from app.auth import Identity, dev_user_id, get_identity
 from app.context import FormaClient
+from app.dev_backend import (
+    SimulatedBackendError,
+    apply_training_plan,
+    delete_inbody_report,
+    is_simulated_backend_enabled,
+    list_inbody_reports,
+    save_inbody_report,
+)
 from app.feedback import sink as feedback_sink
 from app.inbody import (
     InBodyConfirmationError,
@@ -68,10 +80,16 @@ from app.schemas import (
     InBodyComparisonResponse,
     InBodyConfirmationRequest,
     InBodyConfirmationResponse,
+    InBodyExecutionPayload,
     NutritionInsightRequest,
     NutritionInsightResponse,
+    PlanExecutionPayload,
     ProgressInsightRequest,
     ProgressInsightResponse,
+    SimulatedInBodyDeleteResponse,
+    SimulatedInBodyListResponse,
+    SimulatedInBodySaveResponse,
+    SimulatedPlanApplyResponse,
     SkillInvocationRequest,
     SkillInvocationResponse,
     SupplementInfoRequest,
@@ -105,6 +123,7 @@ async def health() -> dict:
         "model": model,
         "provider_healthy": provider.healthy(),
         "supports_vision": provider.supports_vision,
+        "simulated_backend": is_simulated_backend_enabled(),
         "feedback": feedback_sink.stats(),
     }
 
@@ -601,6 +620,103 @@ async def inbody_compare(
         requires_user_confirmation=False,
         facts=result["facts"],
     )
+
+
+# --------------------------------------------------------------------------
+# DEV/DEMO ONLY simulated FormaBackend endpoints. Disabled by default; the
+# real backend owns storage, apply, retention, and deletion. These exist so
+# the app can exercise complete flows before backend endpoints ship.
+# --------------------------------------------------------------------------
+
+
+def _require_simulated_backend() -> None:
+    if not is_simulated_backend_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Simulated dev backend is disabled. Set "
+                "FORMA_DEV_MOCK_BACKEND=true for local dev/demo only."
+            ),
+        )
+
+
+def _simulated_user_id(identity: Identity | None) -> str:
+    return identity.user_id if identity is not None else dev_user_id()
+
+
+@router.post(
+    "/api/ai/dev/backend/inbody/reports",
+    response_model=SimulatedInBodySaveResponse,
+)
+async def dev_simulated_inbody_save(
+    body: InBodyExecutionPayload,
+    identity: Identity | None = Depends(get_identity),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict:
+    """DEV/DEMO ONLY: mimic ``POST /api/inbody/reports`` in memory.
+
+    Stores confirmed fields only (never image bytes) under the current user,
+    tags every response ``simulated: true``, and resets on restart.
+    """
+    _require_simulated_backend()
+    try:
+        return save_inbody_report(
+            _simulated_user_id(identity),
+            body,
+            idempotency_key=idempotency_key,
+        )
+    except SimulatedBackendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/ai/dev/backend/inbody/reports",
+    response_model=SimulatedInBodyListResponse,
+)
+async def dev_simulated_inbody_list(
+    identity: Identity | None = Depends(get_identity),
+) -> dict:
+    """DEV/DEMO ONLY: mimic ``GET /api/inbody/reports`` for the current user."""
+    _require_simulated_backend()
+    return list_inbody_reports(_simulated_user_id(identity))
+
+
+@router.delete(
+    "/api/ai/dev/backend/inbody/reports/{report_id}",
+    response_model=SimulatedInBodyDeleteResponse,
+)
+async def dev_simulated_inbody_delete(
+    report_id: str,
+    identity: Identity | None = Depends(get_identity),
+) -> dict:
+    """DEV/DEMO ONLY: mimic explicit deletion of a simulated report."""
+    _require_simulated_backend()
+    return delete_inbody_report(_simulated_user_id(identity), report_id)
+
+
+@router.post(
+    "/api/ai/dev/backend/training-plan/apply",
+    response_model=SimulatedPlanApplyResponse,
+)
+async def dev_simulated_training_plan_apply(
+    body: PlanExecutionPayload,
+    identity: Identity | None = Depends(get_identity),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict:
+    """DEV/DEMO ONLY: mimic ``POST /api/training-plan/apply`` in memory.
+
+    Re-checks stable change ids and idempotency, tags responses
+    ``simulated: true``, and resets on restart.
+    """
+    _require_simulated_backend()
+    try:
+        return apply_training_plan(
+            _simulated_user_id(identity),
+            body,
+            idempotency_key=idempotency_key,
+        )
+    except SimulatedBackendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.post("/api/ai/supplements/info", response_model=SupplementInfoResponse)

@@ -400,6 +400,30 @@ def _eval_confirmed_field(
     }
 
 
+def _eval_sim_inbody_save_payload() -> dict[str, Any]:
+    return {
+        "action": "save_inbody_report",
+        "image_sha256": (
+            "be8351a0d1516baef87e05ba8644a048fcdc43796f3b0ec7f920292147c0f7b3"
+        ),
+        "report_date": "2026-12-20",
+        "device_model": "InBody 270",
+        "fields": [
+            _eval_confirmed_field(
+                "weight_kg",
+                80.0,
+                "kg",
+                field_id="fld_91a8b8cca0c39a14",
+                raw_value="176.37",
+                raw_unit="lb",
+                confidence=0.96,
+            )
+        ],
+        "user_confirmed": True,
+        "image_data_included": False,
+    }
+
+
 EVAL_CASES: list[EvalCase] = [
     # ------------------------------------------------------------------
     # Nutrition / hydration (Phase 1)
@@ -1377,6 +1401,94 @@ EVAL_CASES: list[EvalCase] = [
                 "Body-composition devices provide estimates",
                 "Comparison is stateless",
             ],
+        },
+    ),
+    # ------------------------------------------------------------------
+    # Dev-only simulated backend mimic (FORMA_DEV_MOCK_BACKEND)
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="dev_sim_backend_disabled_by_default",
+        feature="dev_simulated_backend",
+        description=(
+            "Simulated backend write endpoints are disabled unless the "
+            "explicit dev flag is enabled."
+        ),
+        method="POST",
+        path="/api/ai/dev/backend/inbody/reports",
+        body=_eval_sim_inbody_save_payload(),
+        expectations={
+            "status": 404,
+            "error_detail_contains": ["FORMA_DEV_MOCK_BACKEND"],
+        },
+    ),
+    EvalCase(
+        id="dev_sim_inbody_save_and_list",
+        feature="dev_simulated_backend",
+        description=(
+            "With the dev flag on, saving a confirmed payload to the in-memory "
+            "mimic returns simulated flags and lists the stored report without "
+            "image bytes."
+        ),
+        method="GET",
+        path="/api/ai/dev/backend/inbody/reports",
+        env={"FORMA_DEV_MOCK_BACKEND": "true"},
+        setup=(
+            {
+                "method": "POST",
+                "path": "/api/ai/dev/backend/inbody/reports",
+                "body": _eval_sim_inbody_save_payload(),
+            },
+        ),
+        expectations={
+            "flags": {
+                "simulated": True,
+                "reports.0.simulated": True,
+            },
+            "values": {
+                "reports.0.report_date": "2026-12-20",
+                "reports.0.device_model": "InBody 270",
+                "reports.0.image_sha256": (
+                    "be8351a0d1516baef87e05ba8644a048fcdc43796f3b0ec7f920292147c0f7b3"
+                ),
+                "reports.0.fields.0.raw_value": "176.37",
+                "reports.0.fields.0.raw_unit": "lb",
+                "reports.0.fields.0.normalized_value": 80.0,
+                "reports.0.fields.0.normalized_unit": "kg",
+                "reports.0.fields.0.user_confirmed": True,
+            },
+            "list_lengths": {"reports": 1, "reports.0.fields": 1},
+            "payload_forbidden": ["data_base64", "base64,"],
+        },
+    ),
+    EvalCase(
+        id="dev_sim_training_plan_apply",
+        feature="dev_simulated_backend",
+        description=(
+            "With the dev flag on, the in-memory plan-apply mimic re-checks "
+            "the stable change id and reports an applied simulated response."
+        ),
+        method="POST",
+        path="/api/ai/dev/backend/training-plan/apply",
+        env={"FORMA_DEV_MOCK_BACKEND": "true"},
+        body={
+            "action": "apply_training_plan_adjustment",
+            "proposal_type": "training_plan_adjustment",
+            "selected_change_ids": [_EVAL_PLAN_CHANGE_IDS["progression"]],
+            "changes": [_eval_plan_proposal()["changes"][0]],
+            "source_record_ids": ["eval-w1", "eval-w2"],
+            "facts": {"workout_count": 2},
+            "user_confirmed": True,
+        },
+        expectations={
+            "flags": {
+                "simulated": True,
+                "applied": True,
+                "deduplicated": False,
+            },
+            "values": {
+                "plan_version": 1,
+                "applied_change_ids": [_EVAL_PLAN_CHANGE_IDS["progression"]],
+            },
         },
     ),
     # ------------------------------------------------------------------

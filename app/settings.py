@@ -65,6 +65,13 @@ class FormaBackendSettings(BaseSettings):
     # Same idea for progress insights (app/progress.py): synthetic body
     # measurements behind FORMA_DEV_SAMPLE_PROGRESS=true. Dev/demo only.
     dev_sample_progress: bool = Field(default=False)
+    # DEV/DEMO ONLY: umbrella stub for missing FormaBackend endpoints so the
+    # app flow can be exercised end-to-end before the backend ships. Enables
+    # in-memory simulated writes at /api/ai/dev/backend/* (InBody save/list/
+    # delete, training-plan apply) and clearly labelled preview reads.
+    # Process-local, no image bytes stored, resets on restart; never enable
+    # in a deployed environment.
+    dev_mock_backend: bool = Field(default=False)
 
 
 class AuthSettings(BaseSettings):

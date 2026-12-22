@@ -247,10 +247,49 @@ extraction accuracy is not covered by offline golden cases (no vision
 provider in mock mode); it needs real report fixtures, a vision provider,
 and qualified human review before release.
 
+## Simulated backend for missing endpoints (dev/demo only)
+
+`app/dev_backend.py` is a deliberately small, process-local, in-memory
+mimic of the FormaBackend endpoints that are still missing. It exists so
+app development can continue end-to-end without waiting for the .NET
+side. It is **disabled unless `FORMA_DEV_MOCK_BACKEND=true`**; endpoints
+return 404 otherwise, and every simulated response carries
+`simulated: true`. It is not production storage and resets on restart.
+
+Mimic endpoints (all require the same auth dependency as other `/api/ai`
+routes; state is keyed by the authenticated user id or the dev fallback
+when JWT enforcement is off):
+
+- `POST /api/ai/dev/backend/inbody/reports` — accepts the confirmed
+  `InBodyExecutionPayload`; rejects unconfirmed fields, missing
+  normalized values, invalid dates, and any claim that image bytes are
+  included; never stores image bytes (only the SHA-256 digest); dedupes
+  identical retries and conflicts on differing fields for the same image
+  + date (409); supports `Idempotency-Key` replay.
+- `GET /api/ai/dev/backend/inbody/reports` — lists the current user's
+  simulated reports (fields + digest + metadata only).
+- `DELETE /api/ai/dev/backend/inbody/reports/{id}` — explicit deletion
+  scoped to the current user.
+- `POST /api/ai/dev/backend/training-plan/apply` — accepts the plan
+  confirmation `execution_payload`, re-checks stable `change_id` content
+  integrity, rejects duplicate/unknown changes and already-applied
+  changes (409), supports `Idempotency-Key` replay, and returns an
+  applied simulated response with `plan_version`.
+
+The same flag umbrellas the existing flagged preview reads (workouts,
+progress, meals, hydration) and adds a clearly labelled simulated demo
+profile so chat/insights work without backend endpoints. The stateless
+AI endpoints (`/api/ai/inbody/confirm`, `/api/ai/training/plan-confirmation`)
+are unchanged: they still return `saved: false` / `applied: false` and
+never call the mimic themselves. When real FormaBackend endpoints land,
+the app switches its base URL for those calls; no AI business logic
+depends on the mimic.
+
 ## Evaluation harness (spec §16)
 
-`app/evaluation` is an offline-first harness with 30 golden cases covering
-every Phase 1/2 feature plus Phase 3 deterministic InBody contracts
+`app/evaluation` is an offline-first harness with 33 golden cases covering
+every Phase 1/2 feature plus Phase 3 deterministic InBody contracts and
+the dev simulated-backend guardrails
 (`app/evaluation/cases.py`) and a documented
 rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
 
@@ -267,10 +306,10 @@ rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
   pass/fail/skip counts, exit code `0` only when every case passes.
   Spec §16 still requires a qualified human reviewer for fitness claims.
 
-The runner applies/restores environment overrides (including the two
-preview flags for their dedicated cases) and clears settings/provider
-caches around each case, so it can run safely next to the normal pytest
-suite.
+The runner applies/restores environment overrides (including preview and
+simulated-backend flags for their dedicated cases), clears
+settings/provider caches, and resets feedback + simulated-backend state
+around each case, so it can run safely next to the normal pytest suite.
 
 ## Cost & observability
 

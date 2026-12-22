@@ -22,6 +22,9 @@ writes user data.
 
 Set `AUTH_ENFORCE_JWT=false` only for local dev; keep `FORMA_DEV_SAMPLE_*`
 flags false in deployed environments (they serve synthetic PREVIEW data).
+The same applies to `FORMA_DEV_MOCK_BACKEND=true`, which enables the
+dev-only in-memory mimic endpoints described below so app development can
+continue before the corresponding .NET endpoints ship.
 
 ## 1. Two immediate fixes/decisions in FormaBackend
 
@@ -229,6 +232,14 @@ the backend write itself; the app posts the payload after the user
 confirms. FormaBackend needs to add the write/apply endpoint that owns
 authorization, final validation, and persistence.
 
+**Dev mimic available now:** with `FORMA_DEV_MOCK_BACKEND=true`, the AI
+service exposes `POST /api/ai/dev/backend/training-plan/apply` as an
+in-memory stand-in for this endpoint (same payload shape as
+`execution_payload`, `Idempotency-Key` replay, stable change-id integrity
+checks, `simulated: true`, `applied: true`, `plan_version`). It is
+process-local and resets on restart; when the real endpoint below ships,
+point the app at FormaBackend instead.
+
 Proposed endpoint (path negotiable — this is the contract seam):
 
 `POST /api/training-plan/apply` with the user's Bearer JWT.
@@ -296,10 +307,31 @@ The AI service never stores report images or confirmed records; there is
 no backend InBody entity/endpoint yet. FormaBackend needs to own storage,
 ownership checks, retention, and deletion (spec §10).
 
+**Dev mimic available now:** with `FORMA_DEV_MOCK_BACKEND=true`, the AI
+service exposes in-memory stand-ins so the full InBody flow can run
+today:
+
+- `POST /api/ai/dev/backend/inbody/reports` — accepts the confirmed
+  execution payload (snake_case as returned by `/api/ai/inbody/confirm`),
+  validates confirmed fields/normalized values/ISO date, rejects image
+  data, dedupes identical retries, supports `Idempotency-Key`, and returns
+  `simulated: true`, `saved: true`, `created`, and the stored report.
+- `GET /api/ai/dev/backend/inbody/reports` — lists the current user's
+  simulated confirmed reports (no image bytes).
+- `DELETE /api/ai/dev/backend/inbody/reports/{id}` — explicit deletion
+  scoped to the current user.
+- The same flag also turns on flagged preview reads for missing GET
+  endpoints (workouts, progress, meals, hydration, demo profile).
+
+The mimic stores only confirmed fields + the SHA-256 digest in process
+memory and resets on restart; it is not real retention/storage. When the
+real endpoints below ship, the app switches to FormaBackend.
+
 Proposed endpoint (paths negotiable — contract seam):
 
 `POST /api/inbody/reports` with the user's Bearer JWT. The app forwards the
-confirmed `execution_payload` (ASP.NET camelCase shown):
+confirmed `execution_payload` (ASP.NET camelCase shown; the dev mimic
+accepts the FormaAI snake_case execution payload as-is):
 
 ```json
 {
@@ -367,6 +399,11 @@ confirmed `execution_payload` (ASP.NET camelCase shown):
   notes). InBody analysis degrades honestly to `vision_unavailable` on the
   mock/non-vision provider (set `AI_VISION=true` for an OpenAI-compatible
   vision model; Gemini supports inline images by default).
+- With `FORMA_DEV_MOCK_BACKEND=true`, missing backend writes/reads can be
+  exercised against the flagged in-memory mimic endpoints under
+  `/api/ai/dev/backend/*` (InBody report save/list/delete, plan apply) plus
+  preview reads; all such responses carry `simulated: true` or PREVIEW
+  limitations and reset on restart.
 - Client-supplied payloads work today for every insight endpoint (and chat
   `context`, nutrition/hydration meals/entries, workouts, progress
   `entries`, exercise catalogue via `payload.exercises` skill).

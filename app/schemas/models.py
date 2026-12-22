@@ -659,6 +659,53 @@ class InBodyComparisonResponse(InsightEnvelope):
     facts: dict[str, Any] = Field(default_factory=dict)
 
 
+# --------------------------------------------------------------------------
+# Dev-only simulated FormaBackend (mimics missing backend endpoints)
+# --------------------------------------------------------------------------
+
+
+class SimulatedInBodyReport(BaseModel):
+    """Confirmed in-memory report held by the dev backend mimic.
+
+    No image bytes are ever stored; only the SHA-256 digest is kept.
+    """
+
+    id: str
+    report_date: str | None = None
+    device_model: str | None = None
+    image_sha256: str = ""
+    fields: list[InBodyExtractedField] = Field(default_factory=list)
+    created_at: str
+    simulated: Literal[True] = True
+
+
+class SimulatedInBodySaveResponse(BaseModel):
+    simulated: Literal[True] = True
+    saved: Literal[True] = True
+    created: bool = True
+    report: SimulatedInBodyReport
+
+
+class SimulatedInBodyListResponse(BaseModel):
+    simulated: Literal[True] = True
+    reports: list[SimulatedInBodyReport] = Field(default_factory=list)
+
+
+class SimulatedInBodyDeleteResponse(BaseModel):
+    simulated: Literal[True] = True
+    deleted: bool
+    report_id: str
+
+
+class SimulatedPlanApplyResponse(BaseModel):
+    simulated: Literal[True] = True
+    applied: Literal[True] = True
+    applied_change_ids: list[str] = Field(default_factory=list)
+    plan_version: int = 1
+    applied_at: str
+    deduplicated: bool = False
+
+
 _SupplementName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
 ]

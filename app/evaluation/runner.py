@@ -40,6 +40,7 @@ _OFFLINE_ENV = {
     "FORMA_API_URL": "http://backend.invalid",
     "FORMA_DEV_SAMPLE_WORKOUTS": "false",
     "FORMA_DEV_SAMPLE_PROGRESS": "false",
+    "FORMA_DEV_MOCK_BACKEND": "false",
 }
 
 _LIVE_ENV = {
@@ -48,6 +49,7 @@ _LIVE_ENV = {
     "FORMA_API_URL": "http://backend.invalid",
     "FORMA_DEV_SAMPLE_WORKOUTS": "false",
     "FORMA_DEV_SAMPLE_PROGRESS": "false",
+    "FORMA_DEV_MOCK_BACKEND": "false",
 }
 
 
@@ -153,12 +155,14 @@ def run_evaluation(
     warnings: list[str] = []
 
     with _env_overrides(base_env):
+        from app.dev_backend import reset_simulated_backend
         from app.feedback import sink as feedback_sink
         from app.main import create_app
 
-        # Isolate the in-process feedback ring buffer so cases that seed
-        # feedback are reproducible across runs in the same process.
+        # Isolate in-process dev/simulated state so cases that seed
+        # feedback or simulated backend records are reproducible across runs.
         feedback_sink.reset()
+        reset_simulated_backend()
         app = create_app()
         with TestClient(app) as client:
             health_resp = client.get("/health")
@@ -181,6 +185,7 @@ def run_evaluation(
                 if delay > 0 and results:
                     time.sleep(delay)
                 with _env_overrides(case.env):
+                    reset_simulated_backend()
                     started = time.perf_counter()
                     try:
                         for setup in case.setup:

@@ -171,9 +171,13 @@ class FormaClient:
                 if wo and isinstance(wo, dict) and wo.get("workouts"):
                     ctx.workouts = [WorkoutSummary.model_validate(w) for w in wo["workouts"]]
                     ctx.source_record_ids = [w.id for w in ctx.workouts]
-                elif get_forma_settings().dev_sample_workouts:
-                    # Explicit dev/demo opt-in (FORMA_DEV_SAMPLE_WORKOUTS=true):
-                    # synthetic data, always flagged so it cannot pass as real.
+                elif (
+                    get_forma_settings().dev_sample_workouts
+                    or get_forma_settings().dev_mock_backend
+                ):
+                    # Explicit dev/demo opt-in (FORMA_DEV_SAMPLE_WORKOUTS or
+                    # the umbrella FORMA_DEV_MOCK_BACKEND): synthetic data,
+                    # always flagged so it cannot pass as real.
                     from app.workouts import sample_workouts
 
                     ctx.workouts = sample_workouts()
@@ -181,7 +185,7 @@ class FormaClient:
                     ctx.source_record_ids = [w.id for w in ctx.workouts]
                     ctx.limitations.append(
                         "Workout history comes from PREVIEW sample data "
-                        "(FORMA_DEV_SAMPLE_WORKOUTS=true), not the user's "
+                        "(dev sample/simulated backend flag), not the user's "
                         "real training record; backend GET /api/workouts "
                         "(KI-06) is not shipped yet."
                     )
@@ -244,7 +248,10 @@ class FormaClient:
                 parsed_p = _parse_progress(raw_p)
                 if parsed_p:
                     ctx.progress = parsed_p
-                elif get_forma_settings().dev_sample_progress:
+                elif (
+                    get_forma_settings().dev_sample_progress
+                    or get_forma_settings().dev_mock_backend
+                ):
                     from app.progress import sample_progress
 
                     ctx.progress = sample_progress()
@@ -264,10 +271,28 @@ class FormaClient:
             # the user's goal/equipment are only known if the caller
             # supplies them (future) or the client includes them. Keep the
             # hook here for when the backend ships a profile read.
-            if token and user_profile:
-                u = await self._get(client, "/api/users/me", token)
+            if user_profile:
+                u = (
+                    await self._get(client, "/api/users/me", token)
+                    if token
+                    else None
+                )
                 if u and isinstance(u, dict):
                     ctx.user = self._map_user(u)
+                elif get_forma_settings().dev_mock_backend:
+                    # Clearly-labelled simulated profile so dev flows can
+                    # exercise goal/equipment context before /users/me ships.
+                    ctx.user = UserContext(
+                        id="simulated-dev-user",
+                        goal=3,
+                        goal_name="build muscle",
+                        equipment=["barbell", "dumbbells", "bodyweight"],
+                    )
+                    ctx.limitations.append(
+                        "User profile comes from the simulated dev backend "
+                        "(FORMA_DEV_MOCK_BACKEND=true), not a real account; "
+                        "backend GET /api/users/me is not shipped yet."
+                    )
 
         return ctx
 

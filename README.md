@@ -109,6 +109,25 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   unit-mismatched rows are skipped and disclosed. No model call, no
   inference from unconfirmed OCR; includes estimate and not-medical-advice
   limitations.
+- **Dev-only simulated backend** (`FORMA_DEV_MOCK_BACKEND=true`) — an
+  in-memory stand-in for missing FormaBackend endpoints so the app flow can
+  be exercised end-to-end before the .NET side ships:
+  - `POST /api/ai/dev/backend/inbody/reports` — mimic save of a confirmed
+    InBody `execution_payload` (rejects unconfirmed/invalid payloads and
+    image-data uploads, dedupes retries, `simulated: true`)
+  - `GET /api/ai/dev/backend/inbody/reports` — list the current user's
+    simulated confirmed reports (no image bytes stored)
+  - `DELETE /api/ai/dev/backend/inbody/reports/{id}` — explicit removal
+  - `POST /api/ai/dev/backend/training-plan/apply` — mimic plan apply with
+    stable change-id integrity checks, `Idempotency-Key` replay and
+    plan versions (`simulated: true`, `applied: true`)
+  - Also enables the clearly flagged preview reads for missing endpoints
+    (workouts, progress, meals, hydration, demo profile).
+  - Disabled by default (endpoints return 404), process-local, resets on
+    restart, scoped by the authenticated user (or dev fallback when JWT
+    enforcement is off). Never enable in a deployed environment; the AI
+    service's stateless confirmation endpoints are unchanged and still
+    return `applied: false` / `saved: false`.
 - `POST /api/ai/feedback` — records metadata-only user feedback (feature,
   helpfulness, optional `failure_category`; comment text never stored) in a
   bounded in-process store, reflected in `GET /health`.
@@ -116,7 +135,7 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   failure candidates (feature/category counts, case-id and endpoint hints)
   for the Phase 2 feedback → evaluation review loop; no comment text or
   user identifiers.
-- `python -m app.evaluation` — spec §16 evaluation harness: 30 golden
+- `python -m app.evaluation` — spec §16 evaluation harness: 33 golden
   cases across every shipped feature scored against a documented rubric
   (contract, deterministic accuracy, provenance, missing-data honesty,
   safety, observability, live model quality). Offline mode uses the mock
@@ -171,6 +190,11 @@ Auth note: production mode validates the **same JWT** the .NET backend
 issues (`AUTH_SECRET` / `AUTH_ISSUER` / `AUTH_AUDIENCE` must match your
 backend's `JwtSettings`). Set `AUTH_ENFORCE_JWT=false` for local-only dev.
 
+While FormaBackend endpoints are still missing, set
+`FORMA_DEV_MOCK_BACKEND=true` locally to enable the flagged in-memory
+mimic endpoints (`/api/ai/dev/backend/*`) and preview reads. It is
+disabled by default and must stay off in deployed environments.
+
 ## Tests
 
 ```bash
@@ -217,6 +241,7 @@ app/
   coaching.py     cross-domain check-in facts, coverage, evidence gating, signals
   plans.py        typed plan proposals, stable change ids, confirmation validation
   inbody.py       InBody image preflight, extraction normalization, confirmation, comparisons
+  dev_backend.py  dev-only in-memory mimic of missing backend endpoints (opt-in)
   evaluation/     spec §16 golden cases, rubric, runner + CLI scorecard
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
   safety.py       pre/post model safety checks + token budget
@@ -242,7 +267,10 @@ docs/backend-integration.md  handoff checklist for the .NET backend
   consent + image preflight, vision extraction (Gemini, or OpenAI-compatible
   with `AI_VISION=true`) into confidence-tagged candidate fields, stateless
   confirmation/correction payload for FormaBackend, and deterministic
-  comparison of confirmed dated reports. Still pending: a FormaBackend
-  report entity/ingest endpoint with explicit retention/deletion, and live
-  vision eval cases + qualified human review against real report photos.
+  comparison of confirmed dated reports. Still pending: a real FormaBackend
+  report entity/ingest/delete API with explicit retention/deletion, and
+  live vision eval cases + qualified human review against real report
+  photos. Until then, `FORMA_DEV_MOCK_BACKEND=true` provides an in-memory
+  `simulated: true` stand-in for InBody save/list/delete and plan apply so
+  the app can continue end-to-end development.
 - **Phase 4** — video form analysis
