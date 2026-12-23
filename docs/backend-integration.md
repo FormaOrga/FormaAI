@@ -390,18 +390,109 @@ accepts the FormaAI snake_case execution payload as-is):
 - Safety copy: responses must present device readings as estimates, not
   diagnoses; no AI service comparison substitutes for medical advice.
 
+### P1 — Video analysis storage, retention & deletion (Phase 4 prototype)
+
+The AI service now ships the full *extract → review → confirm* contract for
+exercise-form videos: `POST /api/ai/video/analyze` (consent + MP4/WebM
+container preflight + exercise/camera-view allowlist + vision-extracted
+candidate movement observations) and `POST /api/ai/video/confirm`
+(stateless validation/correction returning a backend-ready
+`execution_payload`, always `saved: false`). The AI service never stores
+video bytes or confirmed observations; there is no backend video-analysis
+entity/endpoint yet. FormaBackend needs to own storage, ownership checks,
+retention (including raw-video retention), and deletion (spec §11).
+
+**Dev mimic available now:** with `FORMA_DEV_MOCK_BACKEND=true`, the AI
+service exposes in-memory stand-ins so the full video flow can run today:
+
+- `POST /api/ai/dev/backend/video/analyses` — accepts the confirmed
+  execution payload (snake_case as returned by `/api/ai/video/confirm`),
+  validates confirmed observations/normalized values, rejects video data
+  uploads, dedupes identical retries by digest, conflicts on differing
+  observations for the same video + exercise + view (409), and supports
+  `Idempotency-Key`.
+- `GET /api/ai/dev/backend/video/analyses` — lists the current user's
+  simulated confirmed analyses (no video bytes).
+- `DELETE /api/ai/dev/backend/video/analyses/{id}` — explicit deletion
+  scoped to the current user.
+
+Proposed endpoint (paths negotiable — contract seam):
+
+`POST /api/video/analyses` with the user's Bearer JWT. The app forwards the
+confirmed `execution_payload` (ASP.NET camelCase shown; the dev mimic
+accepts the FormaAI snake_case execution payload as-is):
+
+```json
+{
+  "action": "save_video_analysis",
+  "videoSha256": "f7cd6e13...",
+  "exercise": "squat",
+  "cameraView": "side",
+  "observations": [
+    {
+      "observationId": "obs_001f9c1af8bfc348",
+      "feature": "reps",
+      "label": "Squat reps",
+      "rawValue": "8",
+      "rawUnit": "reps",
+      "normalizedValue": 8,
+      "normalizedUnit": "reps",
+      "confidence": 0.82,
+      "status": "extracted",
+      "notes": [],
+      "userConfirmed": true,
+      "userCorrected": false
+    }
+  ],
+  "userConfirmed": true,
+  "videoDataIncluded": false
+}
+```
+
+- Ownership: derive the user from the JWT `sub`/NameIdentifier claim; never
+  accept a `userId` from the body. Reject unknown `action` or
+  unconfirmed observations (`userConfirmed` must be true for stored
+  values).
+- Validation: keep raw value/unit alongside normalized value/unit and the
+  user-correction audit note (`original_extracted:…`, `user_corrected`).
+  Re-validate exercise/camera-view pairs and the feature set server-side
+  against the same allowlist the AI side enforces; AI-side checks are not
+  an authorization/security boundary.
+- Idempotency: accept an optional `Idempotency-Key` or dedupe by
+  `(userId, videoSha256, exercise, cameraView)` so retries do not save
+  duplicates. The app must not treat a confirmation response as saved
+  until this endpoint commits and returns `saved: true` (or
+  `created: true`).
+- Video retention: the confirmation payload intentionally excludes video
+  bytes (`videoDataIncluded: false`), only the SHA-256 digest. If the
+  product keeps the original clip, the **backend** must own that upload/
+  storage and expose explicit retention/deletion; the AI service does not
+  persist video. Document retention period, encryption, and deletion
+  propagation to any derived observations.
+- Read/delete endpoints: `GET /api/video/analyses` and
+  `DELETE /api/video/analyses/{id}` (explicit user deletion, including any
+  stored clip artifacts).
+- Safety copy: responses must present movement observations as
+  approximate, confidence-tagged estimates from a single camera view —
+  never as biomechanics/injury risk, and ROM ranges as exercise-specific
+  prototype references, not universal joint standards.
+
 ## 3. What already works without backend changes
 
 - Chat, exercise comparison, nutrition/hydration/workout/progress insights,
   optional coaching check-ins, training-plan proposals/confirmations,
-  InBody analyze/confirm/compare and supplement info all run with zero keys
-  (mock provider) and zero backend availability (graceful `limitations`
-  notes). InBody analysis degrades honestly to `vision_unavailable` on the
-  mock/non-vision provider (set `AI_VISION=true` for an OpenAI-compatible
-  vision model; Gemini supports inline images by default).
+  InBody analyze/confirm/compare, video analyze/confirm and supplement
+  info all run with zero keys (mock provider) and zero backend
+  availability (graceful `limitations` notes). InBody analysis degrades
+  honestly to `vision_unavailable` on the mock/non-vision provider (set
+  `AI_VISION=true` for an OpenAI-compatible vision model; Gemini supports
+  inline images by default). Video analysis degrades honestly to
+  `pose_unavailable` on the mock/non-video provider (Gemini supports
+  inline videos by default).
 - With `FORMA_DEV_MOCK_BACKEND=true`, missing backend writes/reads can be
   exercised against the flagged in-memory mimic endpoints under
-  `/api/ai/dev/backend/*` (InBody report save/list/delete, plan apply) plus
+  `/api/ai/dev/backend/*` (InBody report save/list/delete, video analysis
+  save/list/delete, plan apply) plus
   preview reads; all such responses carry `simulated: true` or PREVIEW
   limitations and reset on restart.
 - Client-supplied payloads work today for every insight endpoint (and chat

@@ -32,10 +32,16 @@ DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class GeminiProvider(BaseProvider):
-    """Gemini native API adapter (text + inline image vision parts)."""
+    """Gemini native API adapter (text + inline image/video parts).
+
+    Gemini's ``inlineData`` part accepts video mime types (``video/mp4``,
+    ``video/webm``) — the same mechanism used for images, so Phase 4
+    movement analysis attaches the clip as an extra inline part.
+    """
 
     name = "gemini"
     supports_vision = True
+    supports_video = True
 
     def __init__(
         self,
@@ -70,13 +76,22 @@ class GeminiProvider(BaseProvider):
             for m in req.messages
         ]
         # Prepend a real system instruction (Gemini-native field).
-        if req.images and contents:
+        if (req.images or req.videos) and contents:
             for image in req.images:
                 contents[-1]["parts"].append(
                     {
                         "inlineData": {
                             "mimeType": image.mime_type,
                             "data": image.data_base64,
+                        }
+                    }
+                )
+            for video in req.videos:
+                contents[-1]["parts"].append(
+                    {
+                        "inlineData": {
+                            "mimeType": video.mime_type,
+                            "data": video.data_base64,
                         }
                     }
                 )

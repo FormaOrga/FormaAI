@@ -33,7 +33,11 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from app.plans import compute_change_id
-from app.schemas import InBodyExecutionPayload, PlanExecutionPayload
+from app.schemas import (
+    InBodyExecutionPayload,
+    PlanExecutionPayload,
+    VideoExecutionPayload,
+)
 from app.settings import get_forma_settings
 
 
@@ -54,6 +58,10 @@ class _UserState:
     # Idempotency-Key -> {"response": ..., "fingerprint": ...}
     plan_applications: dict[str, dict[str, Any]] = field(default_factory=dict)
     plan_version: int = 0
+    # Confirmed video analyses (no video bytes; digest only).
+    video_analyses: list[dict[str, Any]] = field(default_factory=list)
+    # idempotency/dedupe key -> {"analysis_id": ..., "fingerprint": ...}
+    video_keys: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 _LOCK = threading.RLock()
@@ -419,3 +427,202 @@ def apply_training_plan(
                 "response": copy.deepcopy(response),
             }
         return response
+
+
+# --------------------------------------------------------------------------
+# Video movement analyses: save / list / delete mimic
+# --------------------------------------------------------------------------
+
+
+def save_video_analysis(
+    user_id: str,
+    payload: VideoExecutionPayload,
+    *,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Mimic ``POST /api/video/analyses`` with in-memory storage.
+
+    Validates the same invariants the real backend must enforce:
+    explicit confirmation, no video bytes in the request, and a SHA-256
+    digest for provenance. Dedupes by (video digest, exercise, view) like
+    the InBody report dedupe does.
+    """
+    if payload.action != "save_video_analysis":
+        raise SimulatedBackendError(
+            "Unexpected action for saving a video analysis."
+        )
+    if payload.user_confirmed is not True:
+        raise SimulatedBackendError(
+            "The analysis must be explicitly confirmed by the user before "
+            "saving."
+        )
+    if payload.video_data_included is not False:
+        raise SimulatedBackendError(
+            "The simulated backend never accepts or stores video bytes."
+        )
+    video_sha = str(payload.video_sha256 or "").strip().lower()
+    if not video_sha:
+        raise SimulatedBackendError(
+            "video_sha256 is required for analysis provenance."
+        )
+    if not payload.observations:
+        raise SimulatedBackendError(
+            "At least one confirmed observation is required to save an "
+            "analysis."
+        )
+    seen_ids: set[str] = set()
+    for idx, observation in enumerate(payload.observations):
+        if observation.user_confirmed is not True:
+            raise SimulatedBackendError(
+                f"Observation {idx + 1} ({observation.label}) is not "
+                "user-confirmed."
+            )
+        if not observation.observation_id:
+            raise SimulatedBackendError(
+                f"Observation {idx + 1} ({observation.label}) has no "
+                "content-addressed id."
+            )
+        if observation.observation_id in seen_ids:
+            raise SimulatedBackendError(
+                "Analysis contains duplicate observation id values."
+            )
+        seen_ids.add(observation.observation_id)
+
+    key = _clean_idempotency_key(idempotency_key)
+    fingerprint = _fingerprint(
+        {
+            "video_sha256": video_sha,
+            "exercise": payload.exercise,
+            "camera_view": payload.camera_view,
+            "observations": [
+                item.model_dump(mode="json")
+                for item in payload.observations
+            ],
+        }
+    )
+    dedupe_key = (
+        f"idem:{key}"
+        if key
+        else f"digest:{video_sha}:{payload.exercise}:{payload.camera_view}:{fingerprint[:16]}"
+    )
+    with _LOCK:
+        state = _state_for(user_id)
+        if key:
+            existing_key = state.video_keys.get(dedupe_key)
+            if existing_key is not None:
+                if existing_key["fingerprint"] != fingerprint:
+                    raise SimulatedBackendError(
+                        "Idempotency-Key was already used with a different "
+                        "video analysis payload.",
+                        status_code=409,
+                    )
+                existing = next(
+                    (
+                        analysis
+                        for analysis in state.video_analyses
+                        if analysis["id"] == existing_key["analysis_id"]
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    return {
+                        "simulated": True,
+                        "saved": True,
+                        "created": False,
+                        "analysis": copy.deepcopy(existing),
+                    }
+        else:
+            conflict = next(
+                (
+                    analysis
+                    for analysis in state.video_analyses
+                    if analysis["video_sha256"] == video_sha
+                    and analysis["exercise"] == payload.exercise
+                    and analysis["camera_view"] == payload.camera_view
+                ),
+                None,
+            )
+            if conflict is not None:
+                stored_fp = _fingerprint(
+                    {
+                        "video_sha256": conflict["video_sha256"],
+                        "exercise": conflict["exercise"],
+                        "camera_view": conflict["camera_view"],
+                        "observations": conflict["observations"],
+                    }
+                )
+                if stored_fp != fingerprint:
+                    raise SimulatedBackendError(
+                        "An analysis for this video, exercise and view is "
+                        "already saved with different observations; delete "
+                        "the saved analysis before saving corrections.",
+                        status_code=409,
+                    )
+                return {
+                    "simulated": True,
+                    "saved": True,
+                    "created": False,
+                    "analysis": copy.deepcopy(conflict),
+                }
+
+        analysis = {
+            "id": f"sim_vid_{uuid.uuid4().hex[:12]}",
+            "exercise": payload.exercise,
+            "camera_view": payload.camera_view,
+            "video_sha256": video_sha,
+            "observations": [
+                item.model_dump(mode="json")
+                for item in payload.observations
+            ],
+            "created_at": _now_iso(),
+            "simulated": True,
+        }
+        state.video_analyses.append(analysis)
+        state.video_keys[dedupe_key] = {
+            "analysis_id": analysis["id"],
+            "fingerprint": fingerprint,
+        }
+        return {
+            "simulated": True,
+            "saved": True,
+            "created": True,
+            "analysis": copy.deepcopy(analysis),
+        }
+
+
+def list_video_analyses(user_id: str) -> dict[str, Any]:
+    """Mimic ``GET /api/video/analyses`` scoped to the user."""
+    with _LOCK:
+        state = _state_for(user_id)
+        analyses = sorted(
+            (copy.deepcopy(analysis) for analysis in state.video_analyses),
+            key=lambda a: a.get("created_at", ""),
+        )
+        return {"simulated": True, "analyses": analyses}
+
+
+def delete_video_analysis(
+    user_id: str, analysis_id: str
+) -> dict[str, Any]:
+    """Mimic ``DELETE /api/video/analyses/{id}`` with explicit removal."""
+    target = str(analysis_id or "").strip()
+    with _LOCK:
+        state = _state_for(user_id)
+        before = len(state.video_analyses)
+        state.video_analyses = [
+            analysis
+            for analysis in state.video_analyses
+            if analysis["id"] != target
+        ]
+        deleted = len(state.video_analyses) != before
+        if deleted:
+            state.video_keys = {
+                key: value
+                for key, value in state.video_keys.items()
+                if value["analysis_id"] != target
+            }
+        return {
+            "simulated": True,
+            "deleted": deleted,
+            "analysis_id": target,
+        }

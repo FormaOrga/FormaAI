@@ -14,10 +14,15 @@ Endpoints:
   POST /api/ai/inbody/analyze     Phase 3 prototype: image preflight + vision extraction (never saves)
   POST /api/ai/inbody/confirm     validate selected/corrected fields -> backend payload (never saves)
   POST /api/ai/inbody/compare     deterministic comparison of confirmed dated reports
+  POST /api/ai/video/analyze      Phase 4 prototype: video preflight + movement observations (never saves)
+  POST /api/ai/video/confirm      validate selected/corrected observations -> backend payload (never saves)
   POST /api/ai/dev/backend/inbody/reports     DEV ONLY: simulated InBody save
   GET  /api/ai/dev/backend/inbody/reports     DEV ONLY: simulated InBody list
   DELETE /api/ai/dev/backend/inbody/reports/{id}  DEV ONLY: simulated InBody delete
   POST /api/ai/dev/backend/training-plan/apply  DEV ONLY: simulated plan apply
+  POST /api/ai/dev/backend/video/analyses       DEV ONLY: simulated video save
+  GET  /api/ai/dev/backend/video/analyses       DEV ONLY: simulated video list
+  DELETE /api/ai/dev/backend/video/analyses/{id} DEV ONLY: simulated video delete
   POST /api/ai/supplements/info    general evidence-aware supplement information
   POST /api/ai/feedback           bounded feedback sink (Phase 1)
   GET  /api/ai/feedback/review    redacted aggregate review + eval candidates
@@ -41,9 +46,12 @@ from app.dev_backend import (
     SimulatedBackendError,
     apply_training_plan,
     delete_inbody_report,
+    delete_video_analysis,
     is_simulated_backend_enabled,
     list_inbody_reports,
+    list_video_analyses,
     save_inbody_report,
+    save_video_analysis,
 )
 from app.feedback import sink as feedback_sink
 from app.inbody import (
@@ -92,6 +100,9 @@ from app.schemas import (
     SimulatedPlanApplyResponse,
     SkillInvocationRequest,
     SkillInvocationResponse,
+    SimulatedVideoDeleteResponse,
+    SimulatedVideoListResponse,
+    SimulatedVideoSaveResponse,
     SupplementInfoRequest,
     SupplementInfoResponse,
     TrainingPlanConfirmationRequest,
@@ -100,11 +111,21 @@ from app.schemas import (
     TrainingPlanSuggestionResponse,
     WaterEntry,
     UserContext,
+    VideoAnalysisResponse,
+    VideoAnalyzeRequest,
+    VideoConfirmationRequest,
+    VideoConfirmationResponse,
+    VideoExecutionPayload,
     WorkoutInsightRequest,
     WorkoutInsightResponse,
 )
 from app.settings import get_forma_settings
 from app.skills import SkillRequest, execute_skill
+from app.video import (
+    VideoConfirmationError,
+    VideoError,
+    build_video_confirmation,
+)
 from app.workouts import filter_recent_workouts
 
 router = APIRouter()
@@ -622,6 +643,72 @@ async def inbody_compare(
     )
 
 
+@router.post("/api/ai/video/analyze", response_model=VideoAnalysisResponse)
+async def video_analyze(
+    body: VideoAnalyzeRequest,
+    identity: Identity | None = Depends(get_identity),
+    orchestrator: Orchestrator = Depends(get_orchestrator),
+) -> VideoAnalysisResponse:
+    """Analyze an uploaded exercise video (spec §11, Phase 4 prototype).
+
+    Requires explicit consent and a supported exercise/camera-view
+    combination. The video is validated (container + size) and held only in
+    memory; no bytes are logged, stored, or echoed — only the SHA-256
+    digest is returned for provenance. If preflight fails or the configured
+    provider has no video support, the response honestly reports that and
+    never guesses observations. Movement observations are confidence-tagged
+    candidates for user review; nothing is saved by this service.
+    """
+    try:
+        return await orchestrator.analyze_video(
+            data_base64=body.video.data_base64,
+            mime_type=body.video.mime_type,
+            exercise=body.exercise,
+            camera_view=body.camera_view,
+        )
+    except VideoError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/api/ai/video/confirm", response_model=VideoConfirmationResponse)
+async def video_confirm(
+    body: VideoConfirmationRequest,
+    identity: Identity | None = Depends(get_identity),
+) -> VideoConfirmationResponse:
+    """Validate selected/corrected movement observations and return a payload.
+
+    Deterministic and stateless (no model call, no persistence): verifies
+    draft/observation integrity ids, re-normalizes corrections safely,
+    rejects unknown/tampered selections, and returns only confirmed
+    observations ready for FormaBackend. ``saved`` is always False; the
+    backend owns storage, retention, and deletion.
+    """
+    try:
+        confirmation = build_video_confirmation(body)
+    except VideoConfirmationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - malformed draft payload
+        raise HTTPException(
+            status_code=422, detail=f"Invalid video analysis draft: {exc}"
+        ) from exc
+    return VideoConfirmationResponse(
+        feature="video_confirmation",
+        summary=confirmation["summary"],
+        observations=confirmation["observations"],
+        recommendations=confirmation["recommendations"],
+        limitations=confirmation["limitations"],
+        source_record_ids=confirmation["source_record_ids"],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        requires_user_confirmation=False,
+        saved=False,
+        selected_observation_ids=confirmation["selected_observation_ids"],
+        confirmed_observations=confirmation["confirmed_observations"],
+        execution_payload=confirmation["execution_payload"],
+    )
+
+
 # --------------------------------------------------------------------------
 # DEV/DEMO ONLY simulated FormaBackend endpoints. Disabled by default; the
 # real backend owns storage, apply, retention, and deletion. These exist so
@@ -717,6 +804,56 @@ async def dev_simulated_training_plan_apply(
         )
     except SimulatedBackendError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/ai/dev/backend/video/analyses",
+    response_model=SimulatedVideoSaveResponse,
+)
+async def dev_simulated_video_save(
+    body: VideoExecutionPayload,
+    identity: Identity | None = Depends(get_identity),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict:
+    """DEV/DEMO ONLY: mimic ``POST /api/video/analyses`` in memory.
+
+    Stores confirmed observations only (never video bytes) under the current
+    user, tags every response ``simulated: true``, and resets on restart.
+    """
+    _require_simulated_backend()
+    try:
+        return save_video_analysis(
+            _simulated_user_id(identity),
+            body,
+            idempotency_key=idempotency_key,
+        )
+    except SimulatedBackendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/ai/dev/backend/video/analyses",
+    response_model=SimulatedVideoListResponse,
+)
+async def dev_simulated_video_list(
+    identity: Identity | None = Depends(get_identity),
+) -> dict:
+    """DEV/DEMO ONLY: mimic ``GET /api/video/analyses`` for the current user."""
+    _require_simulated_backend()
+    return list_video_analyses(_simulated_user_id(identity))
+
+
+@router.delete(
+    "/api/ai/dev/backend/video/analyses/{analysis_id}",
+    response_model=SimulatedVideoDeleteResponse,
+)
+async def dev_simulated_video_delete(
+    analysis_id: str,
+    identity: Identity | None = Depends(get_identity),
+) -> dict:
+    """DEV/DEMO ONLY: mimic explicit deletion of a simulated video analysis."""
+    _require_simulated_backend()
+    return delete_video_analysis(_simulated_user_id(identity), analysis_id)
 
 
 @router.post("/api/ai/supplements/info", response_model=SupplementInfoResponse)

@@ -43,6 +43,17 @@ def _normalized_prompt_tokens(usage: dict, base_url: str) -> int | None:
 
 
 class OpenAICompatibleProvider(BaseProvider):
+    """Chat-completions adapter (OpenAI, OpenRouter, Groq, Cerebras, Together).
+
+    Video: ``/v1/chat/completions`` has no portable inline-video part type
+    (the OpenAI spec only defines text/image/audio inputs), so this adapter
+    never attaches video and stays on ``supports_video = False``. The
+    orchestrator degrades movement analysis to ``pose_unavailable`` before
+    calling here; if a video ever reaches ``complete()`` anyway (e.g. a
+    hand-built adapter request), it fails loudly instead of letting the
+    model answer as if it had seen a clip it never received.
+    """
+
     name = "openai-compatible"
 
     def __init__(
@@ -66,6 +77,11 @@ class OpenAICompatibleProvider(BaseProvider):
         temperature: float,
     ) -> ProviderResponse:
         url = f"{self.base_url}/chat/completions"
+        if req.videos:
+            raise ProviderError(
+                "This OpenAI-compatible adapter cannot attach video inputs; "
+                "configure a video-capable provider for movement analysis."
+            )
         messages: list[dict] = [
             {"role": "system", "content": req.system}
         ] + [dict(m) for m in req.messages]

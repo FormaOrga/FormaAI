@@ -109,6 +109,31 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   unit-mismatched rows are skipped and disclosed. No model call, no
   inference from unconfirmed OCR; includes estimate and not-medical-advice
   limitations.
+- `POST /api/ai/video/analyze` — **Phase 4 prototype** (spec §11) for
+  exercise-form videos: requires explicit consent and an
+  exercise/camera-view pair from the supported allowlist (squat,
+  bench_press, overhead_press), validates MP4/WebM bytes in memory
+  (magic bytes, 48 MB size cap) via deterministic preflight, and — only
+  with a video-capable provider (Gemini by default) — asks the model to
+  extract candidate movement observations (reps, range of motion vs
+  exercise-specific references, alignment/consistency, possible
+  compensations) each with raw value/unit, confidence and
+  `extracted`/`uncertain` status. No muscle-activation, joint-force,
+  injury, body/appearance or identity claims are made, and unsupported
+  exercises return an honest `unsupported_exercise` response. With the
+  default mock provider (zero keys) it returns an honest
+  `pose_unavailable` response and extracts nothing. Video bytes are
+  never logged, stored, or echoed; only a SHA-256 digest is returned.
+- `POST /api/ai/video/confirm` — stateless confirmation contract: the app
+  sends the reviewed draft, selected observation ids and user
+  corrections; content-addressed observation/draft ids are verified
+  (unknown/tampered/duplicate/empty selections → 422), corrections are
+  re-normalized and range-checked against the exercise-specific ROM
+  reference, and the response returns only the confirmed observations in
+  a backend-ready `execution_payload`
+  (`action: save_video_analysis`, `video_data_included: false`). `saved`
+  is always `false` — nothing is persisted until FormaBackend owns
+  storage.
 - **Dev-only simulated backend** (`FORMA_DEV_MOCK_BACKEND=true`) — an
   in-memory stand-in for missing FormaBackend endpoints so the app flow can
   be exercised end-to-end before the .NET side ships:
@@ -118,6 +143,12 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   - `GET /api/ai/dev/backend/inbody/reports` — list the current user's
     simulated confirmed reports (no image bytes stored)
   - `DELETE /api/ai/dev/backend/inbody/reports/{id}` — explicit removal
+  - `POST /api/ai/dev/backend/video/analyses` — mimic save of a
+    confirmed video `execution_payload` (rejects unconfirmed/invalid
+    payloads and video-data uploads, dedupes retries, `simulated: true`)
+  - `GET /api/ai/dev/backend/video/analyses` — list the current user's
+    simulated confirmed analyses (no video bytes stored)
+  - `DELETE /api/ai/dev/backend/video/analyses/{id}` — explicit removal
   - `POST /api/ai/dev/backend/training-plan/apply` — mimic plan apply with
     stable change-id integrity checks, `Idempotency-Key` replay and
     plan versions (`simulated: true`, `applied: true`)
@@ -135,7 +166,7 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
   failure candidates (feature/category counts, case-id and endpoint hints)
   for the Phase 2 feedback → evaluation review loop; no comment text or
   user identifiers.
-- `python -m app.evaluation` — spec §16 evaluation harness: 33 golden
+- `python -m app.evaluation` — spec §16 evaluation harness: 42 golden
   cases across every shipped feature scored against a documented rubric
   (contract, deterministic accuracy, provenance, missing-data honesty,
   safety, observability, live model quality). Offline mode uses the mock
@@ -185,7 +216,10 @@ or `AI_PROVIDER=groq` / `openrouter` for OpenAI-compatible free tiers.
 InBody analysis requires vision: Gemini supports inline images out of the
 box; for an OpenAI-compatible vision model set `AI_VISION=true`. With
 mock (or any non-vision config) `/api/ai/inbody/analyze` returns an honest
-`vision_unavailable` response instead of guessing values.
+`vision_unavailable` response instead of guessing values. Video analysis
+requires a video-capable provider: Gemini accepts inline videos out of the
+box; with mock (or any non-video config) `/api/ai/video/analyze` returns an
+honest `pose_unavailable` response instead of guessing movement.
 Auth note: production mode validates the **same JWT** the .NET backend
 issues (`AUTH_SECRET` / `AUTH_ISSUER` / `AUTH_AUDIENCE` must match your
 backend's `JwtSettings`). Set `AUTH_ENFORCE_JWT=false` for local-only dev.
@@ -241,6 +275,7 @@ app/
   coaching.py     cross-domain check-in facts, coverage, evidence gating, signals
   plans.py        typed plan proposals, stable change ids, confirmation validation
   inbody.py       InBody image preflight, extraction normalization, confirmation, comparisons
+  video.py        video preflight, movement-observation normalization, confirmation
   dev_backend.py  dev-only in-memory mimic of missing backend endpoints (opt-in)
   evaluation/     spec §16 golden cases, rubric, runner + CLI scorecard
   feedback.py     bounded in-process feedback store (Phase 2 eval input)
@@ -273,4 +308,14 @@ docs/backend-integration.md  handoff checklist for the .NET backend
   photos. Until then, `FORMA_DEV_MOCK_BACKEND=true` provides an in-memory
   `simulated: true` stand-in for InBody save/list/delete and plan apply so
   the app can continue end-to-end development.
-- **Phase 4** — video form analysis
+- **Phase 4** — video movement analysis prototype shipped on the AI side
+  (spec §11/§17): consent + MP4/WebM preflight, exercise/camera-view
+  allowlist, video-capable extraction (Gemini) into confidence-tagged
+  movement observations, stateless confirmation/correction payload for
+  FormaBackend. Still pending: real pose estimation with a video key, a
+  real FormaBackend video-analysis save/list/delete API with retention
+  policy, live video eval cases, and qualified human review against real
+  clips. Until then `FORMA_DEV_MOCK_BACKEND=true` provides an in-memory
+  `simulated: true` stand-in for video save/list/delete, and
+  `/api/ai/video/analyze` degrades honestly to `pose_unavailable` on the
+  mock provider.

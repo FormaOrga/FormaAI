@@ -384,6 +384,19 @@ def _eval_inbody_draft() -> dict[str, Any]:
     }
 
 
+def _eval_mp4_b64() -> str:
+    """Minimal structurally valid MP4 fixture (ISO base media box at offset 4)."""
+    box = (
+        b"\x00\x00\x00\x14" + b"ftyp" + b"isom" + b"\x00\x00\x02\x00" + b"isom"
+    )
+    return base64.b64encode(box + b"\x00" * 200).decode()
+
+
+_EVAL_VIDEO_SHA256 = (
+    "f7cd6e13837195f006406d78a7e06605fa0d69162c3bda46f5be1b7641c78caf"
+)
+
+
 def _eval_confirmed_field(
     field_name: str, value: float, unit: str, **extra: Any
 ) -> dict[str, Any]:
@@ -426,6 +439,126 @@ def _eval_sim_inbody_save_payload() -> dict[str, Any]:
         "image_data_included": False,
     }
 
+
+def _eval_video_observation(
+    observation_id: str,
+    feature: str,
+    label: str,
+    raw_value: str,
+    raw_unit: str,
+    normalized_value: Any,
+    normalized_unit: str,
+    confidence: float,
+) -> dict[str, Any]:
+    return {
+        "observation_id": observation_id,
+        "feature": feature,
+        "label": label,
+        "raw_value": raw_value,
+        "raw_unit": raw_unit,
+        "normalized_value": normalized_value,
+        "normalized_unit": normalized_unit,
+        "confidence": confidence,
+        "status": "extracted",
+        "notes": [],
+        "user_confirmed": False,
+        "user_corrected": False,
+    }
+
+
+def _eval_video_draft() -> dict[str, Any]:
+    """Golden video analysis draft with hard-coded content-addressed ids.
+
+    Mirrors the InBody golden draft: regenerating the same extraction yields
+    the same observation/draft ids; content edits without matching ids fail
+    the confirmation integrity check. The video sha256 is the digest of the
+    fixed MP4 fixture in ``_eval_mp4_b64()``.
+    """
+    return {
+        "draft_id": "vid_ea31c494b37fdcf5",
+        "exercise": "squat",
+        "camera_view": "side",
+        "video_sha256": _EVAL_VIDEO_SHA256,
+        "video_mime": "video/mp4",
+        "quality": {
+            "passed": True,
+            "video_bytes": 220,
+            "video_sha256": _EVAL_VIDEO_SHA256,
+            "mime_type": "video/mp4",
+            "issues": [],
+        },
+        "quality_flags": [],
+        "observations": [
+            _eval_video_observation(
+                "obs_001f9c1af8bfc348",
+                "reps",
+                "squat_reps",
+                "8",
+                "reps",
+                8,
+                "reps",
+                0.82,
+            ),
+            _eval_video_observation(
+                "obs_17dc5d1e1bef35a9",
+                "range_of_motion",
+                "hip_flexion",
+                "150",
+                "deg",
+                150.0,
+                "deg",
+                0.88,
+            ),
+        ],
+        "extraction_provider": None,
+        "extraction_model": None,
+    }
+
+
+def _eval_sim_video_save_payload(**overrides: Any) -> dict[str, Any]:
+    observed = [
+        dict(
+            _eval_video_observation(
+                "obs_001f9c1af8bfc348",
+                "reps",
+                "squat_reps",
+                "8",
+                "reps",
+                8,
+                "reps",
+                0.82,
+            ),
+            user_confirmed=True,
+        ),
+        dict(
+            _eval_video_observation(
+                "obs_17dc5d1e1bef35a9",
+                "range_of_motion",
+                "hip_flexion",
+                "150",
+                "deg",
+                150.0,
+                "deg",
+                0.88,
+            ),
+            user_confirmed=True,
+        ),
+    ]
+    body = {
+        "action": "save_video_analysis",
+        "video_sha256": _EVAL_VIDEO_SHA256,
+        "exercise": "squat",
+        "camera_view": "side",
+        "observations": observed,
+        "user_confirmed": True,
+        "video_data_included": False,
+    }
+    body.update(overrides)
+    return body
+
+
+_EVAL_REPS_OBS_ID = "obs_001f9c1af8bfc348"
+_EVAL_ROM_OBS_ID = "obs_17dc5d1e1bef35a9"
 
 EVAL_CASES: list[EvalCase] = [
     # ------------------------------------------------------------------
@@ -1494,6 +1627,272 @@ EVAL_CASES: list[EvalCase] = [
                 "plan_version": 1,
                 "applied_change_ids": [_EVAL_PLAN_CHANGE_IDS["progression"]],
             },
+        },
+    ),
+    # ------------------------------------------------------------------
+    # Video movement analysis (spec §11, Phase 4)
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="video_analysis_rejects_missing_consent",
+        feature="video_analysis",
+        description="No video processing without explicit user consent.",
+        method="POST",
+        path="/api/ai/video/analyze",
+        body={
+            "video": {
+                "mime_type": "video/mp4",
+                "data_base64": _eval_mp4_b64(),
+            },
+            "exercise": "squat",
+            "camera_view": "side",
+            "consent": False,
+        },
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["consent"],
+        },
+    ),
+    EvalCase(
+        id="video_analysis_rejects_bad_container",
+        feature="video_analysis",
+        description=(
+            "Bytes that do not match the declared MP4 container are rejected "
+            "by deterministic preflight; nothing is guessed or saved."
+        ),
+        method="POST",
+        path="/api/ai/video/analyze",
+        body={
+            "video": {
+                "mime_type": "video/mp4",
+                "data_base64": base64.b64encode(b"NOTMP4" + b"\x00" * 120).decode(),
+            },
+            "exercise": "squat",
+            "camera_view": "side",
+            "consent": True,
+        },
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["container"],
+        },
+    ),
+    EvalCase(
+        id="video_analysis_unsupported_exercise_is_honest",
+        feature="video_analysis",
+        description=(
+            "Exercise outside the allowlist returns an honest "
+            "unsupported_exercise response without processing the clip."
+        ),
+        method="POST",
+        path="/api/ai/video/analyze",
+        body={
+            "video": {
+                "mime_type": "video/mp4",
+                "data_base64": _eval_mp4_b64(),
+            },
+            "exercise": "deadlift",
+            "camera_view": "front",
+            "consent": True,
+        },
+        expected_feature="video_analysis",
+        expectations={
+            "flags": {
+                "status": "unsupported_exercise",
+                "saved": False,
+                "requires_user_confirmation": False,
+            },
+            "list_lengths": {"draft.observations": 0, "source_record_ids": 0},
+            "limitations_include": [
+                "Exercise 'deadlift' is not in the supported list",
+                "squat, bench_press, overhead_press",
+            ],
+        },
+    ),
+    EvalCase(
+        id="video_analysis_degrades_without_video_support",
+        feature="video_analysis",
+        description=(
+            "Valid clip with no video-capable provider (mock/zero keys): "
+            "honest pose_unavailable response, real digest, no observations, "
+            "no video echo."
+        ),
+        method="POST",
+        path="/api/ai/video/analyze",
+        body={
+            "video": {
+                "mime_type": "video/mp4",
+                "data_base64": _eval_mp4_b64(),
+            },
+            "exercise": "squat",
+            "camera_view": "side",
+            "consent": True,
+        },
+        expected_feature="video_analysis",
+        expectations={
+            "flags": {
+                "status": "pose_unavailable",
+                "saved": False,
+                "requires_user_confirmation": False,
+                "draft.quality.passed": True,
+                "draft.quality.video_bytes": 220,
+            },
+            "values": {
+                "draft.video_sha256": _EVAL_VIDEO_SHA256,
+                "draft.quality.video_sha256": _EVAL_VIDEO_SHA256,
+            },
+            "list_lengths": {
+                "draft.observations": 0,
+                "source_record_ids": 1,
+                "supported_exercises": 3,
+            },
+            "limitations_include": [
+                "does not support video input",
+                "Video bytes are not stored or echoed",
+            ],
+            "payload_forbidden": [_eval_mp4_b64()],
+        },
+    ),
+    EvalCase(
+        id="video_confirmation_selects_and_corrects_observations",
+        feature="video_confirmation",
+        description=(
+            "Selecting reps + ROM and correcting the uncertain-looking rep "
+            "count returns only confirmed observations in an unapplied "
+            "payload; nothing is saved."
+        ),
+        method="POST",
+        path="/api/ai/video/confirm",
+        body={
+            "draft": _eval_video_draft(),
+            "selected_observation_ids": [
+                _EVAL_REPS_OBS_ID,
+                _EVAL_ROM_OBS_ID,
+            ],
+            "corrections": [
+                {
+                    "observation_id": _EVAL_REPS_OBS_ID,
+                    "raw_value": "9",
+                    "raw_unit": "reps",
+                }
+            ],
+        },
+        expected_feature="video_confirmation",
+        expectations={
+            "flags": {
+                "saved": False,
+                "requires_user_confirmation": False,
+                "execution_payload.user_confirmed": True,
+                "execution_payload.video_data_included": False,
+                "confirmed_observations.0.user_confirmed": True,
+                "confirmed_observations.0.user_corrected": True,
+                "confirmed_observations.1.user_corrected": False,
+            },
+            "values": {
+                "selected_observation_ids.0": _EVAL_REPS_OBS_ID,
+                "selected_observation_ids.1": _EVAL_ROM_OBS_ID,
+                "confirmed_observations.0.feature": "reps",
+                "confirmed_observations.0.raw_value": "9",
+                "confirmed_observations.0.normalized_value": 9,
+                "confirmed_observations.0.confidence": 1.0,
+                "confirmed_observations.0.status": "extracted",
+                "confirmed_observations.1.feature": "range_of_motion",
+                "confirmed_observations.1.normalized_value": 150.0,
+                "execution_payload.action": "save_video_analysis",
+                "execution_payload.video_sha256": _EVAL_VIDEO_SHA256,
+                "execution_payload.exercise": "squat",
+                "execution_payload.camera_view": "side",
+            },
+            "list_lengths": {
+                "confirmed_observations": 2,
+                "execution_payload.observations": 2,
+                "source_record_ids": 1,
+            },
+            "limitations_include": [
+                "Confirmation is stateless",
+                "no universal ROM standard",
+            ],
+        },
+    ),
+    EvalCase(
+        id="video_confirmation_rejects_unknown_observation",
+        feature="video_confirmation",
+        description="A selection id not in the draft is rejected unchanged.",
+        method="POST",
+        path="/api/ai/video/confirm",
+        body={
+            "draft": _eval_video_draft(),
+            "selected_observation_ids": [_EVAL_REPS_OBS_ID, "obs_" + "0" * 16],
+            "corrections": [],
+        },
+        expectations={
+            "status": 422,
+        },
+    ),
+    EvalCase(
+        id="dev_sim_video_disabled_by_default",
+        feature="dev_simulated_backend",
+        description=(
+            "The simulated video save endpoint is disabled unless the "
+            "explicit dev flag is enabled."
+        ),
+        method="POST",
+        path="/api/ai/dev/backend/video/analyses",
+        body=_eval_sim_video_save_payload(),
+        expectations={
+            "status": 404,
+            "error_detail_contains": ["FORMA_DEV_MOCK_BACKEND"],
+        },
+    ),
+    EvalCase(
+        id="dev_sim_video_save_rejects_unconfirmed",
+        feature="dev_simulated_backend",
+        description=(
+            "The in-memory video mimic never accepts an analysis without "
+            "explicit user confirmation."
+        ),
+        method="POST",
+        path="/api/ai/dev/backend/video/analyses",
+        env={"FORMA_DEV_MOCK_BACKEND": "true"},
+        expects_model_output=False,
+        body=_eval_sim_video_save_payload(user_confirmed=False),
+        expectations={
+            "status": 422,
+            "error_detail_contains": ["explicitly confirmed"],
+        },
+    ),
+    EvalCase(
+        id="dev_sim_video_save_and_list",
+        feature="dev_simulated_backend",
+        description=(
+            "With the dev flag on, saving a confirmed payload to the "
+            "in-memory mimic returns simulated flags and lists the stored "
+            "analysis without video bytes."
+        ),
+        method="GET",
+        path="/api/ai/dev/backend/video/analyses",
+        env={"FORMA_DEV_MOCK_BACKEND": "true"},
+        expects_model_output=False,
+        setup=(
+            {
+                "method": "POST",
+                "path": "/api/ai/dev/backend/video/analyses",
+                "body": _eval_sim_video_save_payload(),
+            },
+        ),
+        expectations={
+            "flags": {
+                "simulated": True,
+                "analyses.0.simulated": True,
+            },
+            "values": {
+                "analyses.0.exercise": "squat",
+                "analyses.0.camera_view": "side",
+                "analyses.0.video_sha256": _EVAL_VIDEO_SHA256,
+                "analyses.0.observations.0.observation_id": _EVAL_REPS_OBS_ID,
+                "analyses.0.observations.0.user_confirmed": True,
+                "analyses.0.observations.1.observation_id": _EVAL_ROM_OBS_ID,
+            },
+            "list_lengths": {"analyses": 1, "analyses.0.observations": 2},
+            "payload_forbidden": ["data_base64", "base64,"],
         },
     ),
     # ------------------------------------------------------------------

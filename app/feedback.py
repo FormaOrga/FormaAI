@@ -47,6 +47,8 @@ _FEATURE_ENDPOINTS: dict[str, tuple[str, str]] = {
     "inbody_analysis": ("POST", "/api/ai/inbody/analyze"),
     "inbody_confirmation": ("POST", "/api/ai/inbody/confirm"),
     "inbody_comparison": ("POST", "/api/ai/inbody/compare"),
+    "video_analysis": ("POST", "/api/ai/video/analyze"),
+    "video_confirmation": ("POST", "/api/ai/video/confirm"),
 }
 
 

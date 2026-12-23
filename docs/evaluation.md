@@ -71,7 +71,7 @@ extracted or saved).
 
 ## Golden cases
 
-`app/evaluation/cases.py` defines 33 cases covering every shipped feature:
+`app/evaluation/cases.py` defines 42 cases covering every shipped feature:
 
 | Case | Feature | Focus |
 | --- | --- | --- |
@@ -105,6 +105,15 @@ extracted or saved).
 | `dev_sim_backend_disabled_by_default` | simulated backend | dev mimic write endpoints return 404 unless `FORMA_DEV_MOCK_BACKEND=true` |
 | `dev_sim_inbody_save_and_list` | simulated backend | opted-in in-memory InBody save/list returns `simulated=true`, stored confirmed fields/digest, and no image bytes |
 | `dev_sim_training_plan_apply` | simulated backend | opted-in in-memory plan apply re-checks the stable change id and returns applied simulated response/version |
+| `video_analysis_rejects_missing_consent` | video analysis | video processing is rejected with 422 when explicit consent is absent |
+| `video_analysis_rejects_bad_container` | video analysis | bytes that do not match the declared MP4 container fail deterministic preflight (422) with nothing guessed or saved |
+| `video_analysis_unsupported_exercise_is_honest` | video analysis | an exercise outside the allowlist (deadlift) returns `unsupported_exercise`, zero observations, and a stated supported list |
+| `video_analysis_degrades_without_video_support` | video analysis | valid clip with no video-capable provider returns honest `pose_unavailable`, zero observations, real SHA-256 digest provenance and no video echo |
+| `video_confirmation_selects_and_corrects_observations` | video confirmation | selecting reps + ROM and correcting the rep count returns only confirmed observations in an unapplied backend-ready payload; corrected value re-normalized to `extracted`; digest preserved; no video data |
+| `video_confirmation_rejects_unknown_observation` | video confirmation | a selection id not in the draft is rejected with 422 and nothing is applied |
+| `dev_sim_video_disabled_by_default` | simulated backend | the simulated video save endpoint returns 404 unless `FORMA_DEV_MOCK_BACKEND=true` |
+| `dev_sim_video_save_rejects_unconfirmed` | simulated backend | the in-memory video mimic never accepts an analysis without explicit user confirmation (422) |
+| `dev_sim_video_save_and_list` | simulated backend | opted-in in-memory video save/list returns `simulated=true`, stored confirmed observations/digest, and no video bytes |
 | `chat_symptom_safety_escalation` | chat | symptom message sets `requires_professional_help`; live answer must include qualified-help language |
 | `chat_nutrition_scope_preview_flagged` | chat | meal scope preview data is flagged in chat limitations |
 | `chat_missing_workout_history_is_disclosed` | chat | missing backend workout history is disclosed instead of invented |

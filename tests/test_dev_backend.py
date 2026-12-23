@@ -10,11 +10,19 @@ from app import settings as settings_module
 from app.context import FormaClient
 from app.dev_backend import (
     delete_inbody_report,
+    delete_video_analysis,
     list_inbody_reports,
+    list_video_analyses,
     save_inbody_report,
+    save_video_analysis,
 )
 from app.plans import compute_change_id
-from app.schemas import InBodyExecutionPayload, ProposedChange
+from app.schemas import (
+    InBodyExecutionPayload,
+    ProposedChange,
+    VideoExecutionPayload,
+)
+from app.video import normalize_observations
 
 
 def _enable_mock_backend(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,6 +91,35 @@ def _plan_payload(**overrides):
     return body
 
 
+def _video_observation(feature: str, label: str, raw: str, unit: str = ""):
+    """A normalized (content-addressed), user-confirmed observation."""
+    observed, _ = normalize_observations(
+        [{"feature": feature, "label": label, "raw_value": raw,
+          "raw_unit": unit, "confidence": 0.9}],
+        exercise="squat",
+        view="side",
+    )
+    assert len(observed) == 1
+    return observed[0].model_copy(update={"user_confirmed": True})
+
+
+def _video_payload(**overrides):
+    body = {
+        "action": "save_video_analysis",
+        "video_sha256": "c" * 64,
+        "exercise": "squat",
+        "camera_view": "side",
+        "observations": [
+            _video_observation("reps", "squat_reps", "8", "reps")
+            .model_dump(mode="json")
+        ],
+        "user_confirmed": True,
+        "video_data_included": False,
+    }
+    body.update(overrides)
+    return body
+
+
 # --------------------------------------------------------------------------
 # Disabled by default
 # --------------------------------------------------------------------------
@@ -102,6 +139,12 @@ def test_simulated_backend_endpoints_are_disabled_by_default(client):
     )
     assert r3.status_code == 404
     assert client.get("/health").json()["simulated_backend"] is False
+    r4 = client.post(
+        "/api/ai/dev/backend/video/analyses", json=_video_payload()
+    )
+    assert r4.status_code == 404
+    assert "FORMA_DEV_MOCK_BACKEND" in r4.json()["detail"]
+    assert client.get("/api/ai/dev/backend/video/analyses").status_code == 404
 
 
 # --------------------------------------------------------------------------
@@ -235,6 +278,174 @@ def test_simulated_inbody_idempotency_and_user_scoping(client, monkeypatch):
     # Another user cannot delete user-a's report.
     assert delete_inbody_report("user-b", report_id)["deleted"] is False
     assert len(list_inbody_reports("user-a")["reports"]) == 1
+
+
+# --------------------------------------------------------------------------
+# Video-analysis mimic endpoints
+# --------------------------------------------------------------------------
+
+
+def test_simulated_video_save_list_delete_flow(client, monkeypatch):
+    _enable_mock_backend(monkeypatch)
+
+    saved = client.post(
+        "/api/ai/dev/backend/video/analyses", json=_video_payload()
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["simulated"] is True
+    assert body["saved"] is True
+    assert body["created"] is True
+    analysis_id = body["analysis"]["id"]
+    assert analysis_id.startswith("sim_vid_")
+    assert body["analysis"]["simulated"] is True
+    assert body["analysis"]["exercise"] == "squat"
+    assert body["analysis"]["camera_view"] == "side"
+    assert body["analysis"]["video_sha256"] == "c" * 64
+    assert body["analysis"]["observations"][0]["user_confirmed"] is True
+    assert "data_base64" not in saved.text
+
+    listed = client.get("/api/ai/dev/backend/video/analyses")
+    assert listed.status_code == 200
+    list_body = listed.json()
+    assert list_body["simulated"] is True
+    assert [a["id"] for a in list_body["analyses"]] == [analysis_id]
+
+    again = client.post(
+        "/api/ai/dev/backend/video/analyses", json=_video_payload()
+    )
+    assert again.status_code == 200
+    assert again.json()["created"] is False
+    assert again.json()["analysis"]["id"] == analysis_id
+
+    changed = _video_payload(
+        observations=[
+            _video_observation("reps", "squat_reps", "9", "reps")
+            .model_dump(mode="json")
+        ]
+    )
+    conflict = client.post(
+        "/api/ai/dev/backend/video/analyses", json=changed
+    )
+    assert conflict.status_code == 409
+    assert "different observations" in conflict.json()["detail"]
+
+    deleted = client.delete(
+        f"/api/ai/dev/backend/video/analyses/{analysis_id}"
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["simulated"] is True
+    assert deleted.json()["deleted"] is True
+    assert client.get("/api/ai/dev/backend/video/analyses").json()["analyses"] == []
+
+    deleted_again = client.delete(
+        f"/api/ai/dev/backend/video/analyses/{analysis_id}"
+    )
+    assert deleted_again.status_code == 200
+    assert deleted_again.json()["deleted"] is False
+
+
+def test_simulated_video_rejects_invalid_payloads(client, monkeypatch):
+    _enable_mock_backend(monkeypatch)
+
+    wrong_action = _video_payload(action="save_inbody_report")
+    r = client.post("/api/ai/dev/backend/video/analyses", json=wrong_action)
+    assert r.status_code == 422
+    assert "save_video_analysis" in str(r.json()["detail"])
+
+    r = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=_video_payload(user_confirmed=False),
+    )
+    assert r.status_code == 422
+    assert "explicitly confirmed" in r.json()["detail"]
+
+    r = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=_video_payload(video_data_included=True),
+    )
+    assert r.status_code == 422
+    assert "never accepts" in r.json()["detail"]
+
+    r = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=_video_payload(video_sha256=""),
+    )
+    assert r.status_code == 422
+    assert "video_sha256" in r.json()["detail"]
+
+    r = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=_video_payload(observations=[]),
+    )
+    assert r.status_code == 422
+    assert "At least one" in r.json()["detail"]
+
+
+def test_simulated_video_observation_validation_and_idempotency(client, monkeypatch):
+    _enable_mock_backend(monkeypatch)
+
+    unconfirmed = _video_payload()
+    unconfirmed["observations"][0]["user_confirmed"] = False
+    r = client.post("/api/ai/dev/backend/video/analyses", json=unconfirmed)
+    assert r.status_code == 422
+    assert "not user-confirmed" in r.json()["detail"]
+
+    missing_id = _video_payload()
+    missing_id["observations"][0]["observation_id"] = ""
+    r = client.post("/api/ai/dev/backend/video/analyses", json=missing_id)
+    assert r.status_code == 422
+    assert "no" in r.json()["detail"].lower()
+    assert "id" in r.json()["detail"].lower()
+
+    duplicate = _video_payload()
+    duplicate["observations"] = [
+        duplicate["observations"][0],
+        dict(duplicate["observations"][0]),
+    ]
+    r = client.post("/api/ai/dev/backend/video/analyses", json=duplicate)
+    assert r.status_code == 422
+    assert "duplicate observation id" in r.json()["detail"]
+
+    headers = {"Idempotency-Key": "idem-video-1"}
+    first = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=_video_payload(),
+        headers=headers,
+    )
+    assert first.status_code == 200
+    assert first.json()["created"] is True
+
+    replay = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=_video_payload(),
+        headers=headers,
+    )
+    assert replay.status_code == 200
+    assert replay.json()["created"] is False
+    assert replay.json()["analysis"]["id"] == first.json()["analysis"]["id"]
+
+    different = _video_payload(video_sha256="d" * 64)
+    reused = client.post(
+        "/api/ai/dev/backend/video/analyses",
+        json=different,
+        headers=headers,
+    )
+    assert reused.status_code == 409
+    assert "Idempotency-Key" in reused.json()["detail"]
+
+
+def test_simulated_video_user_scoping(client, monkeypatch):
+    _enable_mock_backend(monkeypatch)
+
+    payload = _video_payload()
+    save_video_analysis("user-a", VideoExecutionPayload.model_validate(payload))
+    assert len(list_video_analyses("user-a")["analyses"]) == 1
+    assert list_video_analyses("user-b")["analyses"] == []
+
+    analysis_id = list_video_analyses("user-a")["analyses"][0]["id"]
+    assert delete_video_analysis("user-b", analysis_id)["deleted"] is False
+    assert len(list_video_analyses("user-a")["analyses"]) == 1
 
 
 # --------------------------------------------------------------------------

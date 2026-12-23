@@ -660,6 +660,168 @@ class InBodyComparisonResponse(InsightEnvelope):
 
 
 # --------------------------------------------------------------------------
+# Video movement analysis (Phase 4 prototype, spec §11)
+# --------------------------------------------------------------------------
+
+VideoExerciseName = Literal["squat", "bench_press", "overhead_press"]
+VideoCameraView = Literal["side", "front", "top"]
+VideoObservationFeature = Literal[
+    "reps",
+    "range_of_motion",
+    "alignment_consistency",
+    "possible_compensation",
+]
+
+
+class VideoInput(BaseModel):
+    """Uploaded video as base64 JSON (prototype; production: secure ref).
+
+    The AI service validates the container in memory and never persists or
+    logs the bytes; only a SHA-256 digest is returned for provenance. Only
+    MP4 and WebM containers are supported by this prototype.
+    """
+
+    mime_type: Literal["video/mp4", "video/webm"]
+    data_base64: str = Field(
+        ...,
+        min_length=16,
+        max_length=64_000_000,
+        description="Base64-encoded video bytes (no data: URL prefix)",
+    )
+
+
+class VideoAnalyzeRequest(BaseModel):
+    video: VideoInput
+    exercise: str = Field(
+        ...,
+        max_length=80,
+        description=(
+            "Exercise from the supported allowlist (squat, bench press, "
+            "overhead press)"
+        ),
+    )
+    camera_view: str = Field(
+        ..., max_length=40, description="Camera view (side, front, or top)"
+    )
+    consent: bool = Field(
+        default=False,
+        description=(
+            "User confirms the video is theirs, that they consent to "
+            "processing it for this analysis, and has read the retention/"
+            "deletion disclosure"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _require_consent(self) -> "VideoAnalyzeRequest":
+        if self.consent is not True:
+            raise ValueError(
+                "Explicit user consent is required before processing an "
+                "exercise video."
+            )
+        return self
+
+
+class VideoQuality(BaseModel):
+    passed: bool
+    video_bytes: int = 0
+    video_sha256: str = ""
+    mime_type: str = ""
+    issues: list[str] = Field(default_factory=list)
+
+
+class VideoObservation(BaseModel):
+    """One candidate movement observation with full provenance."""
+
+    observation_id: str = Field(
+        default="",
+        description="Stable content-addressed id for draft/confirmation",
+    )
+    feature: VideoObservationFeature
+    label: str = Field(..., min_length=1, max_length=120)
+    raw_value: str = Field(..., min_length=1, max_length=120)
+    raw_unit: str = Field(default="", max_length=40)
+    normalized_value: float | int | str | None = None
+    normalized_unit: str | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    status: Literal["extracted", "uncertain"] = "extracted"
+    notes: list[str] = Field(default_factory=list)
+    user_confirmed: bool = False
+    user_corrected: bool = False
+
+
+class VideoAnalysisDraft(BaseModel):
+    draft_id: str = ""
+    exercise: str
+    camera_view: str
+    video_sha256: str
+    video_mime: str
+    quality: VideoQuality
+    quality_flags: list[str] = Field(default_factory=list)
+    observations: list[VideoObservation] = Field(default_factory=list)
+    extraction_provider: str | None = None
+    extraction_model: str | None = None
+
+
+class VideoAnalysisResponse(InsightEnvelope):
+    feature: Literal["video_analysis"]
+    status: Literal[
+        "ready_for_review",
+        "unsupported_exercise",
+        "pose_unavailable",
+        "no_observations",
+    ]
+    saved: bool = False
+    supported_exercises: list[dict[str, Any]] = Field(default_factory=list)
+    draft: VideoAnalysisDraft
+
+
+_VideoObservationId = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+
+
+class VideoCorrection(BaseModel):
+    observation_id: _VideoObservationId
+    raw_value: str = Field(..., min_length=1, max_length=120)
+    raw_unit: str = Field(default="", max_length=40)
+
+
+class VideoConfirmationRequest(BaseModel):
+    """Stateless confirmation of an analysis draft.
+
+    The client sends the draft it displayed plus the observation ids the
+    user confirmed and any corrections. The AI service validates
+    ids/content and returns a backend-ready payload; it never stores
+    anything. ``dismissed``-style outcomes are simply the user not saving.
+    """
+
+    draft: VideoAnalysisDraft
+    selected_observation_ids: list[_VideoObservationId] = Field(
+        ..., min_length=1, max_length=60
+    )
+    corrections: list[VideoCorrection] = Field(default_factory=list, max_length=60)
+
+
+class VideoExecutionPayload(BaseModel):
+    action: Literal["save_video_analysis"] = "save_video_analysis"
+    video_sha256: str
+    exercise: str
+    camera_view: str
+    observations: list[VideoObservation] = Field(default_factory=list)
+    user_confirmed: bool = True
+    video_data_included: bool = False
+
+
+class VideoConfirmationResponse(InsightEnvelope):
+    feature: Literal["video_confirmation"]
+    saved: bool = False
+    selected_observation_ids: list[str] = Field(default_factory=list)
+    confirmed_observations: list[VideoObservation] = Field(default_factory=list)
+    execution_payload: VideoExecutionPayload
+
+
+# --------------------------------------------------------------------------
 # Dev-only simulated FormaBackend (mimics missing backend endpoints)
 # --------------------------------------------------------------------------
 
@@ -704,6 +866,39 @@ class SimulatedPlanApplyResponse(BaseModel):
     plan_version: int = 1
     applied_at: str
     deduplicated: bool = False
+
+
+class SimulatedVideoAnalysis(BaseModel):
+    """Confirmed in-memory analysis held by the dev backend mimic.
+
+    No video bytes are ever stored; only the SHA-256 digest is kept.
+    """
+
+    id: str
+    exercise: str
+    camera_view: str
+    video_sha256: str = ""
+    observations: list[VideoObservation] = Field(default_factory=list)
+    created_at: str
+    simulated: Literal[True] = True
+
+
+class SimulatedVideoSaveResponse(BaseModel):
+    simulated: Literal[True] = True
+    saved: Literal[True] = True
+    created: bool = True
+    analysis: SimulatedVideoAnalysis
+
+
+class SimulatedVideoListResponse(BaseModel):
+    simulated: Literal[True] = True
+    analyses: list[SimulatedVideoAnalysis] = Field(default_factory=list)
+
+
+class SimulatedVideoDeleteResponse(BaseModel):
+    simulated: Literal[True] = True
+    deleted: bool
+    analysis_id: str
 
 
 _SupplementName = Annotated[

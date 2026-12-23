@@ -30,6 +30,13 @@ class ImageInput(BaseModel):
     data_base64: str
 
 
+class VideoInput(BaseModel):
+    """Inline video bytes for video-capable providers (never logged)."""
+
+    mime_type: str
+    data_base64: str
+
+
 class ProviderRequest(BaseModel):
     system: str
     messages: list[dict[str, str]]  # [{"role": "user"|"assistant", "content": ...}]
@@ -37,6 +44,10 @@ class ProviderRequest(BaseModel):
     response_schema: dict[str, Any] | None = None
     # Optional inline images attached to the final user turn (vision).
     images: list[ImageInput] = Field(default_factory=list)
+    # Optional inline video attached to the final user turn (spec §11
+    # movement analysis). Providers without video support ignore this — the
+    # orchestrator gates on `BaseProvider.supports_video` first.
+    videos: list[VideoInput] = Field(default_factory=list)
 
 
 class ProviderResponse(BaseModel):
@@ -60,6 +71,10 @@ class BaseProvider(abc.ABC):
 
     name: str = "base"
     supports_vision: bool = False
+    # Video input support (spec §11 movement analysis). Distinct from vision:
+    # only providers that actually accept video attachments opt in, so the
+    # orchestrator can degrade to `pose_unavailable` with zero surprise.
+    supports_video: bool = False
 
     def __init__(self, api_key: str | None, base_url: str | None = None):
         self.api_key = api_key

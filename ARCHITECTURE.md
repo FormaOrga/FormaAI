@@ -13,6 +13,7 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
                        | /api/ai/training/plan-suggestion
                        | /api/ai/training/plan-confirmation
                        | /api/ai/inbody/analyze | /api/ai/inbody/confirm | /api/ai/inbody/compare
+                        | /api/ai/video/analyze | /api/ai/video/confirm
                        | /api/ai/supplements/info
    │
    ├─ 1. AUTH            app/auth — validate the SAME HS256 JWT the
@@ -247,6 +248,51 @@ extraction accuracy is not covered by offline golden cases (no vision
 provider in mock mode); it needs real report fixtures, a vision provider,
 and qualified human review before release.
 
+## Video movement analysis prototype (spec §11, Phase 4)
+
+`app/video.py` holds the deterministic parts; the vision prompt is in
+`Orchestrator.analyze_video`. Flow:
+
+1. **Consent** — `VideoAnalyzeRequest` rejects the request (422) unless
+   `consent: true` and the exercise/camera-view pair is on the supported
+   allowlist (squat = side/front; bench_press = front/top;
+   overhead_press = side/front).
+2. **Preflight** — base64 MP4/WebM is decoded in memory, container magic
+   bytes are verified at the documented offsets (ISO `ftyp` at offset 4
+   for MP4, EBML head for WebM), and a 48 MB size cap is enforced (413).
+   Container/decoding failures return a 422 `VideoError` before any model
+   call. Quality issues (`unstable_camera`, `low_light`, `too_short`, …)
+   are recorded on a deterministic quality dict. Video bytes are never
+   logged, stored, or echoed; only a SHA-256 digest is kept.
+3. **Extraction** — requires a video-capable provider (Gemini accepts
+   inline data by default). The model returns strict JSON candidate rows;
+   the mock / non-video config degrades honestly to
+   `pose_unavailable` with zero observations. Every row is re-normalized
+   in code: reps are bounded 1–200, ROM compares against the
+   exercise/view-specific reference in `_REFERENCE_RANGES` (there is no
+   universal ROM standard), compensation rows are labelled "Possible: "
+   and treated as possibilities only. Confidence ≤ 0, low confidence
+   (`<0.75`), severe quality flags, out-of-range ROM and unparseable
+   values mark the observation `uncertain`; unknown features/units are
+   dropped with a note, never invented. Observation ids (`obs_…`) and
+   draft ids (`vid_…`) are content-addressed over the canonical row and
+   sorted deterministically.
+4. **Review & correction** — `POST /api/ai/video/confirm` is stateless
+   and never calls a model or persists: it verifies draft/observation
+   integrity ids, rejects unknown/duplicate/tampered/empty selections
+   (422), re-normalizes user corrections (including the ROM reference
+   check), and returns only confirmed observations in a backend-ready
+   `execution_payload` (`action: save_video_analysis`,
+   `video_data_included: false`). `saved` is always `false`; the app
+   forwards the payload to FormaBackend only after the user approves the
+   save.
+
+Limitations: no video analysis save/list/retention endpoint exists in
+FormaBackend yet, so confirmation returns an unapplied payload. Live
+extraction accuracy is not covered by offline golden cases (no
+video-capable provider in mock mode); it needs real clips, a video
+provider, and qualified human review before release.
+
 ## Simulated backend for missing endpoints (dev/demo only)
 
 `app/dev_backend.py` is a deliberately small, process-local, in-memory
@@ -270,6 +316,17 @@ when JWT enforcement is off):
   simulated reports (fields + digest + metadata only).
 - `DELETE /api/ai/dev/backend/inbody/reports/{id}` — explicit deletion
   scoped to the current user.
+- `POST /api/ai/dev/backend/video/analyses` — accepts the confirmed
+  video `execution_payload` (save/list mirror for the InBody mimic):
+  rejects unconfirmed analyses, empty digests and any claim that video
+  bytes are included; never stores video bytes (only the SHA-256
+  digest); dedupes identical retries by digest, 409 on different
+  observations for the same video + exercise + view; supports
+  `Idempotency-Key` replay.
+- `GET /api/ai/dev/backend/video/analyses` — lists the current user's
+  simulated confirmed analyses (observations + digest + metadata only).
+- `DELETE /api/ai/dev/backend/video/analyses/{id}` — explicit deletion
+  scoped to the current user.
 - `POST /api/ai/dev/backend/training-plan/apply` — accepts the plan
   confirmation `execution_payload`, re-checks stable `change_id` content
   integrity, rejects duplicate/unknown changes and already-applied
@@ -279,7 +336,8 @@ when JWT enforcement is off):
 The same flag umbrellas the existing flagged preview reads (workouts,
 progress, meals, hydration) and adds a clearly labelled simulated demo
 profile so chat/insights work without backend endpoints. The stateless
-AI endpoints (`/api/ai/inbody/confirm`, `/api/ai/training/plan-confirmation`)
+AI endpoints (`/api/ai/inbody/confirm`, `/api/ai/video/confirm`,
+`/api/ai/training/plan-confirmation`)
 are unchanged: they still return `saved: false` / `applied: false` and
 never call the mimic themselves. When real FormaBackend endpoints land,
 the app switches its base URL for those calls; no AI business logic
@@ -287,9 +345,10 @@ depends on the mimic.
 
 ## Evaluation harness (spec §16)
 
-`app/evaluation` is an offline-first harness with 33 golden cases covering
-every Phase 1/2 feature plus Phase 3 deterministic InBody contracts and
-the dev simulated-backend guardrails
+`app/evaluation` is an offline-first harness with 42 golden cases covering
+every Phase 1/2 feature plus Phase 3 deterministic InBody contracts,
+Phase 4 deterministic video movement-analysis contracts and the dev
+simulated-backend guardrails
 (`app/evaluation/cases.py`) and a documented
 rubric (`app/evaluation/rubric.py`, [`docs/evaluation.md`](docs/evaluation.md)):
 
