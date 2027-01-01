@@ -101,10 +101,10 @@ Shipped response shape — a **bare JSON array** (no wrapper object):
   {
     "id": "guid",
     "name": "Barbell Bench Press",
-    "equipment": "barbell",
-    "difficulty": "beginner",
+    "equipment": "Barbell",
+    "difficulty": "Intermediate",
     "muscles": [
-      { "muscle": 1, "muscleName": "sternocostalHead", "percentageContribution": 60 }
+      { "muscle": 1, "muscleName": "SternocostalHead", "percentageContribution": 60 }
     ]
   }
 ]
@@ -112,9 +112,10 @@ Shipped response shape — a **bare JSON array** (no wrapper object):
 
 - Note the difference from the earlier proposal: the array is not wrapped
   in `{ "exercises": [...] }`, the muscle rows are `muscles[]` (not
-  `muscleInvolvements[]`), and each row also carries a `muscleName` human
-  label, which the AI service keeps (useful for display; the numeric
-  `muscle` enum value remains the source of truth).
+  `muscleInvolvements[]`), and each row also carries a `muscleName` display
+  label (currently the PascalCase `Muscle` enum member name, e.g.
+  `SternocostalHead`), which the AI service keeps (useful for display; the
+  numeric `muscle` enum value remains the source of truth).
 - `muscle` is the numeric `Muscle` enum value (ASP.NET default), which is
   what the AI service matches against. If JSON enum serialization ever
   changes to strings project-wide, tell us so we can map names.
