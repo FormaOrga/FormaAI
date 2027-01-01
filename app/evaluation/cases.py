@@ -1955,7 +1955,8 @@ EVAL_CASES: list[EvalCase] = [
             "sources": [],
             "source_path": "sources",
             "limitations_include": [
-                "Workout history is not available from the backend yet"
+                "Workout history is not available from the backend yet; "
+                "it could not be reached for this request."
             ],
         },
     ),

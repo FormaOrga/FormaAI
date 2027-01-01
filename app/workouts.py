@@ -7,8 +7,7 @@ through the exercise catalogue, latest-vs-earlier trend). The model only
 interprets the returned ``facts`` dict.
 
 Data sources, in order:
-1. ``GET /api/workouts`` from the backend (KI-06 — not shipped yet; the
-   controller today only has single-workout ``GET /workouts/{id}``);
+1. ``GET /api/workouts`` from the backend (KI-06, paged since FORMA-22);
 2. workouts supplied by the caller (same pattern as chat/meal insights);
 3. **dev only** — ``sample_workouts()`` below, enabled by
    ``FORMA_DEV_SAMPLE_WORKOUTS=true``, always labelled PREVIEW in

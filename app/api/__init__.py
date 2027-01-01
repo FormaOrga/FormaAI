@@ -288,9 +288,10 @@ async def workout_insight(
 
     Facts (volume, per-session breakdown, top exercises, muscle emphasis,
     latest-vs-earlier trend) are computed in code; the model interprets.
-    Workout data: backend GET /api/workouts (KI-06, missing) →
+    Workout data: backend GET /api/workouts (KI-06) →
     client-supplied ``workouts`` → dev-only preview sample when
-    FORMA_DEV_SAMPLE_WORKOUTS=true (always flagged).
+    FORMA_DEV_SAMPLE_WORKOUTS=true (always flagged) when the backend has
+    no workouts yet.
     """
     token = identity.token if identity else None
     client = FormaClient()
@@ -466,9 +467,10 @@ async def training_plan_suggestion(
     come from ``app.plans`` / ``app.workouts``. Nothing is applied or
     persisted — ``proposal.applied`` is always False and the app must get
     the user's confirmation before any backend write (which has no endpoint
-    yet). Workout data: backend GET /api/workouts (KI-06, missing) →
+    yet). Workout data: backend GET /api/workouts (KI-06) →
     client-supplied ``workouts`` → dev-only preview sample when
-    FORMA_DEV_SAMPLE_WORKOUTS=true (always flagged).
+    FORMA_DEV_SAMPLE_WORKOUTS=true (always flagged) when the backend has
+    no workouts yet.
     """
     token = identity.token if identity else None
     client = FormaClient()

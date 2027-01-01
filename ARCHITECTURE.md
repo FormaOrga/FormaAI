@@ -66,9 +66,10 @@ Flutter → (JWT) → POST /api/ai/chat | /api/ai/exercise-compare
 2. **No invented data.** If a fact is not in scoped context, the answer
    says so — enforced by prompt *and* by the limitations plumbing.
 3. **Catalog fallback is a feature, not a bug.** `app/data/
-   catalogue_seed.json` mirrors `FormaBackend` `DataSeeder.cs`; when the
-   backend's `GET /api/exercises` (KI-04) lands, live data wins
-   automatically and the mirror stops being used.
+   catalogue_seed.json` mirrors `FormaBackend` `DataSeeder.cs`; the
+   backend's `GET /api/exercises` (KI-04) has shipped, so live data wins
+   whenever reachable and the mirror is used only with a transparency
+   note when the endpoint is unreachable or malformed.
 4. **Auth matches the backend byte-for-byte.** Claims, algorithm (HS256),
    issuer/audience — if `JwtTokenGenerator.cs` changes, `app/auth`
    changes with it.
@@ -130,8 +131,8 @@ fields also go through the deterministic safety post-processor.
 
 | Endpoint (desired)      | Status | Used by            |
 | ----------------------- | ------ | ------------------ |
-| `GET /api/exercises`    | missing (KI-04) → offline mirror | comparison, chat(exercises) |
-| `GET /api/workouts`     | missing (KI-06) → only `GET /workouts/{id}` exists; chat/insights accept client-supplied workouts, or set `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev only) for clearly-flagged preview history | chat(workouts), insights/workouts |
+| `GET /api/exercises`    | shipped (KI-04, FORMA-20) — bare JSON array of rows with `id`, `name`, `equipment`, `difficulty`, `muscles[]` (numeric enum + `muscleName`); offline seed mirror is fallback only | comparison, chat(exercises) |
+| `GET /api/workouts`     | shipped (KI-06, FORMA-22) — paged `?page=N&pageSize=N`; summary rows without per-exercise detail (fold `exercises[]` optional enhancement proposed); client-supplied or `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev only) preview kick in only without history / backend | chat(workouts), insights/workouts |
 | `GET /api/users/me`     | missing (profile has no read endpoint) → client may send `context` in the chat body until then | chat |
 | `GET /api/meals`        | missing (entities `Meal`/`MealFoodItem`/`FoodItem` exist) → client-supplied logs / flagged preview sample until it ships | insights/nutrition |
 | `GET /api/hydration`    | missing (entity `WaterIntake` exists) → client-supplied / flagged preview until it ships | insights/hydration |
@@ -150,11 +151,16 @@ flattened, bare list or wrapped). `GET /api/hydration` proposes
 `GET /api/progress` proposes
 `{"entries": [{"id", "date", "metric": "weight_kg|waist_cm|...", "value"}]}`
 (`_parse_progress`); metric keys are unit-suffixed so series stay
-comparable. `GET /api/workouts` continues from the existing
-`WorkoutListResponse` DTOs (`{workouts: [{id, date, startTime, endTime,
-durationMinutes, notes, totalExercises, totalSets}]}`); per-exercise
-detail (`exercises: [{exerciseId, exerciseName, order, totalVolume,
-bestSet, rpeMax}]`) unlocks muscle emphasis and top-exercise facts.
+comparable. `GET /api/workouts` (shipped, paged) returns the
+`WorkoutListResponse` shape (`{workouts: [{id, date, startTime, endTime,
+durationMinutes, notes, totalExercises, totalSets}], totalCount, page,
+pageSize}`); an optional per-exercise detail
+(`exercises: [{exerciseId, exerciseName, order, totalVolume,
+bestSet, rpeMax}]`) on list rows would unlock muscle emphasis and
+top-exercise facts. `GET /api/exercises` (shipped) returns a **bare
+JSON array** of rows (`id`, `name`, `equipment`, `difficulty`,
+`muscles: [{muscle, muscleName, percentageContribution}]`), parsed by
+`_parse_exercises`; the offline seed file remains as a flagged fallback.
 
 `POST /api/ai/feedback` — feedback lives in a bounded in-process ring
 buffer (`app/feedback`) with metadata-only logs (feature, helpfulness,
@@ -333,9 +339,10 @@ when JWT enforcement is off):
   changes (409), supports `Idempotency-Key` replay, and returns an
   applied simulated response with `plan_version`.
 
-The same flag umbrellas the existing flagged preview reads (workouts,
-progress, meals, hydration) and adds a clearly labelled simulated demo
-profile so chat/insights work without backend endpoints. The stateless
+The same flag umbrellas the flagged preview reads for still-missing
+endpoints (progress, meals, hydration; workouts preview only when the
+backend has none), and adds a clearly labelled simulated demo profile
+while `GET /api/users/me` is outstanding. The stateless
 AI endpoints (`/api/ai/inbody/confirm`, `/api/ai/video/confirm`,
 `/api/ai/training/plan-confirmation`)
 are unchanged: they still return `saved: false` / `applied: false` and
@@ -384,8 +391,9 @@ around each case, so it can run safely next to the normal pytest suite.
   PyJWT). No LLM SDK is pinned — providers are thin REST clients.
 - `AUTH_ENFORCE_JWT=false` + `FORMA_DEV_USER_ID` for local-only work.
 - `FORMA_DEV_SAMPLE_WORKOUTS=true` seeds a 3-session preview history
-  (`app/workouts.py`) so workout review and chat's `recent_workouts`
-  scope are demoable before `GET /api/workouts` lands. The data is
+  (`app/workouts.py`) for workout review and chat's `recent_workouts`
+  scope when the backend account has no logged workouts yet (`GET
+  /api/workouts` has shipped). The data is
   synthetic and always flagged PREVIEW in `limitations`; never enable it
   in a deployed environment.
 - `FORMA_DEV_SAMPLE_PROGRESS=true` does the same for progress insights

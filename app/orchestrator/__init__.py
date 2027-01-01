@@ -664,8 +664,7 @@ class Orchestrator:
         if used_preview and not any("PREVIEW" in n.upper() for n in limitations):
             limitations.append(
                 "Workout history comes from PREVIEW sample data, not the "
-                "user's real training record; backend GET /api/workouts "
-                "(KI-06) is not shipped yet."
+                "user's real training record."
             )
         if facts["workout_count"] == 0:
             if workout_id:

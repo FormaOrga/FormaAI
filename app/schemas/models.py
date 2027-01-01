@@ -29,9 +29,9 @@ class MuscleInvolvement(BaseModel):
     muscle: int = Field(..., description="Muscle enum value (0-48) from Forma domain")
     percentage_contribution: float
 
-    # The backend has no /exercises endpoint yet (KI-04); until it ships, an
-    # offline catalogue (seed.json) can back this shape so the service runs
-    # standalone.
+    # Populated from the backend's `muscleName` field (KI-04), or from the
+    # offline catalogue mirror (app/data/catalogue_seed.json) when the live
+    # endpoint is unreachable.
     name: str | None = None
 
 
@@ -301,8 +301,8 @@ class WorkoutInsightRequest(BaseModel):
     """Workout review over the latest sessions in a date window.
 
     Same data chain as the other insights: backend ``GET /api/workouts``
-    (KI-06, missing) → client-supplied ``workouts`` → dev-only preview
-    sample when ``FORMA_DEV_SAMPLE_WORKOUTS=true``.
+    (KI-06) → client-supplied ``workouts`` → dev-only preview sample when
+    ``FORMA_DEV_SAMPLE_WORKOUTS=true`` and the backend has no workouts yet.
     """
 
     days: int = Field(default=7, ge=1, le=90)

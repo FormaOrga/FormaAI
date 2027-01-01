@@ -5,9 +5,11 @@ needs, for the authenticated user, and we always forward the user's own
 JWT so the backend enforces ownership.
 
 Graceful degradation is a design rule, not an afterthought: several
-backend endpoints are still open work items in Forma.md (KI-04 exercise
-catalogue, KI-06 workout list). When one is missing we fall back to an
-offline mirror and record a transparency note instead of failing.
+backend endpoints are still open work items in Forma.md (meals, hydration,
+progress, user profile). The exercise catalogue (KI-04) and the paged
+workout list (KI-06) have shipped; when any of the still-missing endpoints
+is absent we fall back to an offline mirror and record a transparency note
+instead of failing.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import httpx
 from app.schemas import (
     Exercise,
     MealEntry,
+    MuscleInvolvement,
     ProgressEntry,
     UserContext,
     WaterEntry,
@@ -33,7 +36,8 @@ from app.utils.logging import get_logger
 logger = get_logger(__name__)
 
 # Offline mirror of the backend's exercise seed (FormaBackend
-# DataSeeder.cs). Used ONLY while GET /exercises (KI-04) is not shipped.
+# DataSeeder.cs). Retained as a fallback if the live GET /api/exercises
+# (KI-04, shipped) is unreachable or returns a malformed payload.
 _SEED_FILE = Path(__file__).resolve().parents[1] / "data" / "catalogue_seed.json"
 # (parents[1] from this file is the `app` package root.)
 
@@ -102,16 +106,20 @@ class FormaClient:
 
     async def _get(
         self, client: httpx.AsyncClient, path: str, token: str | None
-    ) -> dict[str, Any] | None:
-        """GET a JSON object; None on 404/405 (endpoint not built yet),
-        {} on 200; logs and returns None on other errors."""
+    ) -> dict[str, Any] | list[Any] | None:
+        """GET a JSON object or bare array; None on 404/405 (endpoint not
+        built yet), {} on an empty 200; logs and returns None on other
+        errors."""
         try:
             resp = await client.get(f"{self.base_url}{path}", headers=self._headers(token))
         except httpx.HTTPError as exc:
             logger.warning("forma backend %s unreachable: %s", path, exc)
             return None
         if resp.status_code in (200, 201):
-            return resp.json() if resp.content else {}
+            if not resp.content:
+                return {}
+            data: Any = resp.json()
+            return data
         if resp.status_code in (404, 405):
             return None
         logger.warning("forma backend %s -> %s", path, resp.status_code)
@@ -134,18 +142,36 @@ class FormaClient:
         if exercise_ids:
             ctx.requested_ids = list(exercise_ids)
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            # 1. Exercise catalogue (KI-04 — not shipped yet).
+            # 1. Exercise catalogue (KI-04, shipped FORMA-20): the real
+            # endpoint returns a bare JSON array of ExerciseResponse rows.
             ex = (
                 await self._get(client, "/api/exercises", token)
                 if token and exercises
                 else None
             )
-            if ex and isinstance(ex, dict) and ex.get("exercises"):
-                ctx.exercises = [Exercise.model_validate(e) for e in ex["exercises"]]
-                ctx.catalogue_is_live = True
+            ex_rows: Any = (
+                ex
+                if isinstance(ex, list)
+                else ex.get("exercises")
+                if isinstance(ex, dict)
+                else None
+            )
+            if isinstance(ex_rows, list) and ex_rows:
+                ctx.exercises = _parse_exercises(ex_rows)
+                if ctx.exercises:
+                    ctx.catalogue_is_live = True
                 if exercise_ids:
                     keep = {e.lower() for e in exercise_ids}
                     ctx.exercises = [e for e in ctx.exercises if e.id.lower() in keep]
+                if not ctx.exercises and exercise_ids:
+                    # Live catalogue parsed but none of the requested ids
+                    # were present (renumbered seed?): keep the gap honest
+                    # rather than silently answering from the mirror.
+                    ctx.limitations.append(
+                        "The live exercise catalogue did not include the "
+                        "requested exercise id(s); exercise facts for this "
+                        "request are limited."
+                    )
             elif not exercises:
                 pass  # caller does not want exercise context
             else:
@@ -160,17 +186,26 @@ class FormaClient:
                     keep = {e.lower() for e in exercise_ids}
                     ctx.exercises = [e for e in ctx.exercises if e.id.lower() in keep]
 
-            # 2. Recent workouts (KI-06 — not shipped yet; the controller
-            # today only has single-workout GET /workouts/{id}).
+            # 2. Recent workouts (KI-06, shipped FORMA-22): paged
+            # GET /api/workouts?page=N&pageSize=N.
             if recent_workouts:
                 wo = (
                     await self._get(client, "/api/workouts", token)
                     if token
                     else None
                 )
-                if wo and isinstance(wo, dict) and wo.get("workouts"):
-                    ctx.workouts = [WorkoutSummary.model_validate(w) for w in wo["workouts"]]
+                wo_rows: Any = wo.get("workouts") if isinstance(wo, dict) else None
+                if isinstance(wo_rows, list) and wo_rows:
+                    ctx.workouts = _parse_workouts(wo_rows)
                     ctx.source_record_ids = [w.id for w in ctx.workouts]
+                elif isinstance(wo_rows, list):
+                    # Endpoint is live, but the user has no workouts yet.
+                    # That is a real (empty) history, not a missing feature.
+                    ctx.workouts = []
+                    ctx.limitations.append(
+                        "No workouts are logged on the backend yet, so no "
+                        "performance facts are included."
+                    )
                 elif (
                     get_forma_settings().dev_sample_workouts
                     or get_forma_settings().dev_mock_backend
@@ -186,13 +221,15 @@ class FormaClient:
                     ctx.limitations.append(
                         "Workout history comes from PREVIEW sample data "
                         "(dev sample/simulated backend flag), not the user's "
-                        "real training record; backend GET /api/workouts "
-                        "(KI-06) is not shipped yet."
+                        "real training record."
                     )
                 else:
+                    # Endpoint not reachable for this request (no token,
+                    # 404/405, network error); we cannot distinguish "not
+                    # logged" from a backend that moved on.
                     ctx.limitations.append(
                         "Workout history is not available from the backend "
-                        "yet; no performance facts are included."
+                        "yet; it could not be reached for this request."
                     )
 
             # 3. Meals / hydration (no controllers in the backend yet).
@@ -349,6 +386,78 @@ def _first_key(d: dict[str, Any], *names: str) -> Any:
         if n in d:
             return d[n]
     return None
+
+
+def _parse_exercises(rows: list[Any]) -> list[Exercise]:
+    """Map ``GET /api/exercises`` rows into validated exercises.
+
+    Accepts the real FormaBackend ``ExerciseResponse`` shape (camelCase,
+    ``muscles[]`` with ``muscle``/``muscleName``/``percentageContribution``)
+    as well as our own snake_case seed shape. Rows that fail validation
+    are skipped with a warning, never fatal.
+    """
+    out: list[Exercise] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_inv = row.get("muscle_involvements")
+        if raw_inv is None:
+            raw_inv = row.get("muscles") or []
+        candidates = []
+        for inv in raw_inv:
+            if not isinstance(inv, dict):
+                continue
+            candidates.append(
+                {
+                    "muscle": inv.get("muscle"),
+                    "percentage_contribution": inv.get(
+                        "percentage_contribution", inv.get("percentageContribution")
+                    ),
+                    "name": inv.get("muscle_name", inv.get("muscleName")),
+                }
+            )
+        try:
+            name = row.get("name") or ""
+            if not name:  # a row without a name is unusable -> skipped
+                logger.warning(
+                    "skipping exercise row %r: missing name", row.get("id")
+                )
+                continue
+            out.append(
+                Exercise(
+                    id=str(row.get("id") or ""),
+                    name=str(name),
+                    equipment=row.get("equipment") or "",
+                    difficulty=row.get("difficulty") or "",
+                    muscle_involvements=[
+                        MuscleInvolvement.model_validate(c)
+                        for c in candidates
+                        if c["muscle"] is not None
+                        and c["percentage_contribution"] is not None
+                    ],
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad row must not kill the file
+            logger.warning("skipping invalid exercise row %r: %s", row.get("id"), exc)
+    return out
+
+
+def _parse_workouts(rows: list[Any]) -> list[WorkoutSummary]:
+    """Map ``GET /api/workouts`` rows into validated summaries.
+
+    Accepts the real FormaBackend ``WorkoutSummaryResponse`` shape
+    (camelCase) and our own snake_case mirror shape alike. Rows that fail
+    validation are skipped with a warning, never fatal.
+    """
+    out: list[WorkoutSummary] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            out.append(WorkoutSummary.model_validate(row))
+        except Exception as exc:  # noqa: BLE001 - one bad row must not kill the list
+            logger.warning("skipping invalid workout row %r: %s", row.get("id"), exc)
+    return out
 
 
 def _meal_type_value(raw: Any) -> str | None:

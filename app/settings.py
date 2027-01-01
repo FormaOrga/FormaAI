@@ -57,8 +57,8 @@ class FormaBackendSettings(BaseSettings):
     # if such a channel exists. Empty means we forward the user's own JWT.
     service_token: str = ""
     request_timeout: float = Field(default=10.0)
-    # DEV/DEMO ONLY: when the backend has no GET /api/workouts yet (KI-06),
-    # seed clearly-labelled PREVIEW workout history (app/workouts.py) so
+    # DEV/DEMO ONLY: seeds clearly-labelled PREVIEW workout history
+    # (app/workouts.py) when the backend account has no workouts yet, so
     # workout review and chat's workout scope can be shown end-to-end.
     # The data is synthetic — never enable this in a deployed environment.
     dev_sample_workouts: bool = Field(default=False)

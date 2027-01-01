@@ -26,19 +26,14 @@ The same applies to `FORMA_DEV_MOCK_BACKEND=true`, which enables the
 dev-only in-memory mimic endpoints described below so app development can
 continue before the corresponding .NET endpoints ship.
 
-## 1. Two immediate fixes/decisions in FormaBackend
+## 1. Immediate fixes/decisions in FormaBackend — status
 
-1. **Route prefix mismatch.** `AuthController` (`api/auth`) and
-   `ProfileController` (`api/profile`) use the `api/` prefix, but
-   `WorkoutController` is `[Route("workouts")]` while the AI service calls
-   `/api/workouts`. Please make the workout route `api/workouts` (or tell
-   us if `/workouts` is the intended convention and we will change the one
-   path in `app/context/__init__.py`). The new endpoints below assume
-   `/api/*`.
-2. **`GetWorkoutById` binding bug.** In `WorkoutController`:
-   `[HttpGet("{id:guid}")] public ... GetWorkoutById([FromBody] Guid id)`
-   binds the route parameter from the GET body, so it cannot be called
-   normally. Change it to `[FromRoute] Guid id` (or just `Guid id`).
+1. ~~**Route prefix mismatch.**~~ **DONE (FORMA-17, KI-13).** All
+   controllers now use the `api/` prefix.
+2. ~~**`GetWorkoutById` binding bug.**~~ **DONE (FORMA-21, KI-05).** The
+   route parameter is bound from the route again; ownership is enforced
+   server-side (404 for foreign ids, FORMA-25/KI-18). CI, Docker, CORS and
+   a unified error shape also landed (FORMA-13/14/15/16, KI-12/KI-22).
 
 ## 2. Endpoint checklist (priority order)
 
@@ -46,79 +41,85 @@ All response examples are JSON (ASP.NET Core camelCase default). The AI
 service's parsers are lenient about extra fields and camelCase vs
 snake_case; exact required fields are listed.
 
-### P0 — `GET /api/workouts` (workout review, chat workout scope)
+### P0 — `GET /api/workouts` (workout review, chat workout scope) — SHIPPED (FORMA-22, KI-06/KI-16)
 
-Exists as DTO `WorkoutListResponse` / `WorkoutSummaryResponse` but no
-controller action yet (`GET /workouts/{id}` only returns one session).
+Shipped as paged `GET /api/workouts?page=N&pageSize=N` (max
+`pageSize=50`). The AI service parses this shape directly (camelCase
+`WorkoutSummaryResponse` rows), so workout review, chat `scope.
+recent_workouts`, training-plan suggestions and coaching's training domain
+now run on real data; the `FORMA_DEV_SAMPLE_WORKOUTS` preview kicks in
+only when the account has no workouts / the backend is unreachable.
 
-- Query: `page`, `pageSize`, and ideally `from`/`to` or `days` (the AI
-  service also filters by date client-side, so returning newest first with
-  a reasonable limit is fine).
-- Response:
-  ```json
-  {
-    "workouts": [
-      {
-        "id": "guid",
-        "date": "2026-12-21T18:00:00Z",
-        "startTime": "2026-12-21T18:00:00Z",
-        "endTime": "2026-12-21T19:00:00Z",
-        "durationMinutes": 58,
-        "notes": "felt strong",
-        "totalExercises": 4,
-        "totalSets": 15,
-        "exercises": [
-          {
-            "exerciseId": "catalogue-guid",
-            "exerciseName": "Barbell Bench Press",
-            "order": 1,
-            "totalVolume": 2240.0,
-            "bestSet": 560.0,
-            "rpeMax": 8.5
-          }
-        ]
-      }
-    ],
-    "totalCount": 1,
-    "page": 1,
-    "pageSize": 30
-  }
-  ```
-- `exercises[]` is optional for a minimal list response, but it unlocks
-  volume, top-exercise, and muscle-emphasis facts. Suggested folding from
+Shipped response shape (the AI service parses exactly this):
+
+```json
+{
+  "workouts": [
+    {
+      "id": "guid",
+      "date": "2026-12-21T18:00:00Z",
+      "startTime": "2026-12-21T18:00:00Z",
+      "endTime": "2026-12-21T19:00:00Z",
+      "durationMinutes": 58,
+      "notes": "felt strong",
+      "totalExercises": 4,
+      "totalSets": 15
+    }
+  ],
+  "totalCount": 1,
+  "page": 1,
+  "pageSize": 20
+}
+```
+
+- The summary rows do **not** include per-exercise detail yet; per-set /
+  per-exercise rows are only on `GET /api/workouts/{id}`. Optionally, add
+  an `exercises[]` array to the list response (fold from
   `WorkoutExercise.Sets`: `totalVolume = sum(reps × weight)`, `bestSet =
-  max(reps × weight)`, `rpeMax = max(RPE)`. Without it, workout review can
-  still show session counts/sets/duration.
-- Unblocks: `POST /api/ai/insights/workouts`, `POST /api/ai/training/plan-suggestion`,
-  `POST /api/ai/coaching/check-in` (training domain), chat
-  `scope.recent_workouts`, and the `training_plan_suggestion` skill.
-- Dev fallback today: `FORMA_DEV_SAMPLE_WORKOUTS=true` (flagged PREVIEW).
+  max(reps × weight)`, `rpeMax = max(RPE)`) — that would unlock
+  volume/top-exercise/muscle-emphasis facts without extra round-trips.
+  Without it, review still shows session counts, sets and duration.
+- Unblocks (now live): `POST /api/ai/insights/workouts`,
+  `POST /api/ai/training/plan-suggestion`, `POST /api/ai/coaching/check-in`
+  (training domain), chat `scope.recent_workouts`, and the
+  `training_plan_suggestion` skill.
+- Dev fallback (only when the account has no workouts / the backend is
+  unreachable): `FORMA_DEV_SAMPLE_WORKOUTS=true` (flagged PREVIEW).
 
-### P0 — `GET /api/exercises` (exercise comparison, muscle emphasis)
+### P0 — `GET /api/exercises` (exercise comparison, muscle emphasis) — SHIPPED (FORMA-20, KI-04)
 
-The `Exercise` seed already exists (`DataSeeder`), but no read endpoint.
+Optional query `?muscle=<Muscle enum>` filters by muscle. The AI service
+parses the shipped shape directly, so the live catalogue is used for
+comparison, muscle emphasis, and chat `scope.exercises`; the offline
+seed mirror (same data as `DataSeeder.cs`) is only a fallback when the
+endpoint is unreachable or malformed.
 
-- Response:
-  ```json
+Shipped response shape — a **bare JSON array** (no wrapper object):
+
+```json
+[
   {
-    "exercises": [
-      {
-        "id": "guid",
-        "name": "Barbell Bench Press",
-        "equipment": "Barbell",
-        "difficulty": "Intermediate",
-        "muscleInvolvements": [
-          { "muscle": 4, "percentageContribution": 60 }
-        ]
-      }
+    "id": "guid",
+    "name": "Barbell Bench Press",
+    "equipment": "barbell",
+    "difficulty": "beginner",
+    "muscles": [
+      { "muscle": 1, "muscleName": "sternocostalHead", "percentageContribution": 60 }
     ]
   }
-  ```
-- Keep `muscle` as the numeric `Muscle` enum value (ASP.NET default). If
-  you change JSON enum serialization to strings project-wide, tell us so we
-  can map names.
-- Unblocks: live exercise catalogue for comparison, workout muscle
-  emphasis, chat `scope.exercises`.
+]
+```
+
+- Note the difference from the earlier proposal: the array is not wrapped
+  in `{ "exercises": [...] }`, the muscle rows are `muscles[]` (not
+  `muscleInvolvements[]`), and each row also carries a `muscleName` human
+  label, which the AI service keeps (useful for display; the numeric
+  `muscle` enum value remains the source of truth).
+- `muscle` is the numeric `Muscle` enum value (ASP.NET default), which is
+  what the AI service matches against. If JSON enum serialization ever
+  changes to strings project-wide, tell us so we can map names.
+- Unblocks (now live): live exercise catalogue for comparison, workout
+  muscle emphasis, chat `scope.exercises`.
 
 ### P1 — `GET /api/users/me` (chat profile context)
 
@@ -320,8 +321,9 @@ today:
   simulated confirmed reports (no image bytes).
 - `DELETE /api/ai/dev/backend/inbody/reports/{id}` — explicit deletion
   scoped to the current user.
-- The same flag also turns on flagged preview reads for missing GET
-  endpoints (workouts, progress, meals, hydration, demo profile).
+- The same flag also turns on flagged preview reads for still-missing
+  GET endpoints (progress, meals, hydration) and a simulated user
+  profile while `GET /api/users/me` is outstanding.
 
 The mimic stores only confirmed fields + the SHA-256 digest in process
 memory and resets on restart; it is not real retention/storage. When the
@@ -498,7 +500,13 @@ accepts the FormaAI snake_case execution payload as-is):
 - Client-supplied payloads work today for every insight endpoint (and chat
   `context`, nutrition/hydration meals/entries, workouts, progress
   `entries`, exercise catalogue via `payload.exercises` skill).
-- Offline exercise mirror is used only until `GET /api/exercises` ships.
+- The offline exercise mirror is now only a fallback: the live
+  `GET /api/exercises` catalogue is used whenever reachable (KI-04
+  shipped), and the mirror is used with a transparency note when the
+  endpoint is unreachable or malformed.
+- Live paged `GET /api/workouts` is parsed directly (KI-06 shipped); the
+  PREVIEW sample only kicks in when the account has no workouts or the
+  backend is unreachable.
 - The new endpoints above need **no request changes** on the AI side: paths
   and parsers are already in `app/context/__init__.py`.
 

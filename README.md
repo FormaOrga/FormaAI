@@ -38,9 +38,10 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 - `POST /api/ai/insights/workouts` — workout review over a date window
   (Phase 2 slice): code-computed volume, per-session breakdown, top
   exercises, muscle emphasis (via the catalogue) and latest-vs-earlier
-  trend; the model interprets only. Uses client-supplied workouts or —
-  with `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev/demo only) — clearly-flagged
-  preview history until the backend ships `GET /api/workouts`.
+  trend; the model interprets only. Uses the live paged backend
+  `GET /api/workouts`, client-supplied workouts, or — with
+  `FORMA_DEV_SAMPLE_WORKOUTS=true` (dev/demo only) — clearly-flagged
+  preview history when the account has no workouts yet.
 - `POST /api/ai/insights/progress` — body-measurement trend summary
   (spec §8, Phase 2 slice): code-computed first/latest, change, minimum,
   maximum, least-squares trend per week and 7-day recent change per
@@ -175,9 +176,10 @@ OpenRouter / OpenAI / mock) · JWT auth compatible with the
 
 Chat's `scope` flags select data minimization (spec §3): `recent_workouts`,
 `exercises`, `nutrition`, `hydration` and `progress` load only that data
-into context; `nutrition`/`hydration` add code-computed meal/water
-summaries and `progress` adds code-computed measurement trends (all
-preview-labelled until the backend endpoints ship), and
+into context; `recent_workouts` and `exercises` read live from the
+backend, `nutrition`/`hydration` add code-computed meal/water summaries
+and `progress` adds code-computed measurement trends (the latter still
+preview-labelled until its backend endpoint ships), and
 `user_profile: false` skips the profile lookup. Chat also accepts
 optional client-supplied `history` (up to 20 user/assistant turns,
 oldest first) that is forwarded for that call only — the service stores
@@ -290,11 +292,12 @@ docs/backend-integration.md  handoff checklist for the .NET backend
 
 - **Phase 2** — personalized insights + user-confirmed suggestions:
   workout review, progress trends, optional opt-in coaching check-ins,
-  typed training-plan proposals/confirmations
-  (endpoints shipped against the planned `GET /workouts` and
-  `GET /progress` contracts; demo them now with
-  `FORMA_DEV_SAMPLE_WORKOUTS=true` / `FORMA_DEV_SAMPLE_PROGRESS=true`
-  until the backend endpoints land — KI-06). Proposals are never applied
+  typed training-plan proposals/confirmations.
+  `GET /api/workouts` (KI-06) has shipped, so workout review and chat's
+  workout scope run on real data; progress still has no backend endpoint
+  (demo it with `FORMA_DEV_SAMPLE_PROGRESS=true`, dev only; the
+  `FORMA_DEV_SAMPLE_WORKOUTS` flag remains for accounts with no logged
+  workouts yet). Proposals are never applied
   by the AI service; the stateless plan-confirmation endpoint validates
   selected change ids and returns a backend-ready payload, while plan
   execution awaits the FormaBackend apply endpoint.
