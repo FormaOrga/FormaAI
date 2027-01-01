@@ -237,6 +237,19 @@ def test_gather_maps_real_workouts_page(monkeypatch, env):
     assert not ctx.limitations
 
 
+def test_headers_uses_given_bearer_token_verbatim():
+    """Identity.token is the original `Authorization` header; forwarding it
+    must not produce `Bearer Bearer <jwt>` (caused 401s against the live
+    backend)."""
+    c = FormaClient()
+    assert c._headers("Bearer abc")["Authorization"] == "Bearer abc"
+    assert c._headers("Bearer  abc ")["Authorization"] == "Bearer abc"
+    assert c._headers("BEARER abc")["Authorization"] == "Bearer abc"
+    assert c._headers("abc")["Authorization"] == "Bearer abc"
+    assert c._headers(None) == {}
+    assert c._headers("") == {}
+
+
 def test_gather_empty_backend_workouts_list_is_no_history_not_missing(monkeypatch, env):
     async def fake_get(self, client, path, token):
         if path == "/api/workouts":

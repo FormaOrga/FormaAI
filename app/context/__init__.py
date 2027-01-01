@@ -101,7 +101,16 @@ class FormaClient:
     def _headers(self, bearer_token: str | None) -> dict[str, str]:
         headers: dict[str, str] = {}
         if bearer_token:
-            headers["Authorization"] = f"Bearer {bearer_token}"
+            token = bearer_token.strip()
+            if token.lower().startswith("bearer "):
+                # Already formatted (e.g. Identity.token holds the raw
+                # Authorization header): normalize the prefix, don't
+                # double it.
+                headers["Authorization"] = (
+                    "Bearer " + token[len("bearer "):].strip()
+                )
+            else:
+                headers["Authorization"] = f"Bearer {token}"
         return headers
 
     async def _get(
